@@ -53,7 +53,9 @@ import {
   centuryRangeToYearSpan,
   formatKurdishCentury,
   formatKurdishCenturyRange,
+  extractCenturiesFromText,
 } from '../utils/yearUtils';
+import { reconcileFactCenturyFields } from '../utils/centuryRepair';
 import {
   searchPlacesOnMap,
   PlaceSearchResult,
@@ -387,106 +389,170 @@ export const FactEditorModal: React.FC<Props> = ({
         setRelatedFactIds(Array.isArray(factToEdit.relatedFactIds) ? factToEdit.relatedFactIds : []);
         setAllyFactIds(Array.isArray(factToEdit.allyFactIds) ? factToEdit.allyFactIds : []);
 
-        // Load Time Mode & Values
-        if (factToEdit.timeSpanType) {
-          setTimeMode(factToEdit.timeSpanType);
-          if (factToEdit.timeSpanType === 'single_century') {
-            const c = factToEdit.startCentury || (factToEdit.centuryNumber ? Math.abs(factToEdit.centuryNumber) : 1);
+        // Load Time Mode & Values (reconcile corrupted century metadata first so stale startCentury=1 never overrides real centuries)
+        const normalizedTimeFact = reconcileFactCenturyFields(factToEdit, language).fact;
+        const parsedLegacyCentury =
+          extractCenturiesFromText(normalizedTimeFact.year) ||
+          extractCenturiesFromText(normalizedTimeFact.century);
+
+        if (normalizedTimeFact.timeSpanType) {
+          setTimeMode(normalizedTimeFact.timeSpanType);
+          if (normalizedTimeFact.timeSpanType === 'single_century') {
+            const c =
+              normalizedTimeFact.startCentury ||
+              parsedLegacyCentury?.startCentury ||
+              (normalizedTimeFact.centuryNumber ? Math.abs(normalizedTimeFact.centuryNumber) : 1);
             setStartCenturyInput(c.toString());
-            setStartCenturyEra(factToEdit.startCenturyBC ?? (factToEdit.isBC || (factToEdit.centuryNumber ? factToEdit.centuryNumber < 0 : false)) ? 'BC' : 'AD');
-          } else if (factToEdit.timeSpanType === 'century_range') {
-            const c1 = factToEdit.startCentury || 1;
-            const c2 = factToEdit.endCentury || c1;
+            setStartCenturyEra(
+              (normalizedTimeFact.startCenturyBC ??
+                parsedLegacyCentury?.startBC ??
+                (normalizedTimeFact.isBC ||
+                  (normalizedTimeFact.centuryNumber ? normalizedTimeFact.centuryNumber < 0 : false)))
+                ? 'BC'
+                : 'AD'
+            );
+          } else if (normalizedTimeFact.timeSpanType === 'century_range') {
+            const c1 =
+              normalizedTimeFact.startCentury ||
+              parsedLegacyCentury?.startCentury ||
+              (normalizedTimeFact.centuryNumber ? Math.abs(normalizedTimeFact.centuryNumber) : 1);
+            const c2 =
+              normalizedTimeFact.endCentury ||
+              parsedLegacyCentury?.endCentury ||
+              c1;
             setStartCenturyInput(c1.toString());
             setEndCenturyInput(c2.toString());
-            setStartCenturyEra(factToEdit.startCenturyBC ? 'BC' : 'AD');
-            setEndCenturyEra(factToEdit.endCenturyBC ? 'BC' : 'AD');
-          } else if (factToEdit.timeSpanType === 'single_year') {
-            const s = typeof factToEdit.startYear === 'number' ? factToEdit.startYear : (factToEdit.birthYear || 0);
-            setStartYearInput(Math.abs(s).toString());
-            setStartEra(s < 0 ? 'BC' : 'AD');
+            setStartCenturyEra(
+              (normalizedTimeFact.startCenturyBC ?? parsedLegacyCentury?.startBC ?? normalizedTimeFact.isBC)
+                ? 'BC'
+                : 'AD'
+            );
+            setEndCenturyEra(
+              (normalizedTimeFact.endCenturyBC ?? parsedLegacyCentury?.endBC ?? normalizedTimeFact.startCenturyBC ?? normalizedTimeFact.isBC)
+                ? 'BC'
+                : 'AD'
+            );
+          } else if (normalizedTimeFact.timeSpanType === 'single_year') {
+            const s =
+              typeof normalizedTimeFact.startYear === 'number'
+                ? normalizedTimeFact.startYear
+                : typeof normalizedTimeFact.birthYear === 'number'
+                ? normalizedTimeFact.birthYear
+                : undefined;
+            setStartYearInput(s !== undefined ? Math.abs(s).toString() : '');
+            setStartEra(s !== undefined && s < 0 ? 'BC' : 'AD');
             setEndYearInput('');
           } else {
-            const s = typeof factToEdit.startYear === 'number' ? factToEdit.startYear : (factToEdit.birthYear || 0);
-            const e = typeof factToEdit.endYear === 'number' ? factToEdit.endYear : (factToEdit.deathYear || s);
-            setStartYearInput(Math.abs(s).toString());
-            setStartEra(s < 0 ? 'BC' : 'AD');
-            setEndYearInput(Math.abs(e).toString());
-            setEndEra(e < 0 ? 'BC' : 'AD');
+            const s =
+              typeof normalizedTimeFact.startYear === 'number'
+                ? normalizedTimeFact.startYear
+                : typeof normalizedTimeFact.birthYear === 'number'
+                ? normalizedTimeFact.birthYear
+                : undefined;
+            const e =
+              typeof normalizedTimeFact.endYear === 'number'
+                ? normalizedTimeFact.endYear
+                : typeof normalizedTimeFact.deathYear === 'number'
+                ? normalizedTimeFact.deathYear
+                : s;
+            setStartYearInput(s !== undefined ? Math.abs(s).toString() : '');
+            setStartEra(s !== undefined && s < 0 ? 'BC' : 'AD');
+            setEndYearInput(e !== undefined ? Math.abs(e).toString() : '');
+            setEndEra(e !== undefined && e < 0 ? 'BC' : 'AD');
           }
         } else {
-          // Detect mode for legacy facts
-          const rawYearText = (factToEdit.year || '') + ' ' + (factToEdit.century || '');
-          const lowerRaw = rawYearText.toLowerCase();
+          // Detect mode for legacy facts (normalize Kurdish/Persian digits first!)
+          const rawYearText = (normalizedTimeFact.year || '') + ' ' + (normalizedTimeFact.century || '');
+          const normRawYearText = normalizeYearString(rawYearText);
+          const lowerRaw = normRawYearText.toLowerCase();
           const hasCenturyWord =
             rawYearText.includes('سەدە') ||
             rawYearText.includes('سەدەی') ||
             lowerRaw.includes('century');
           const isCenturyRange =
-            hasCenturyWord &&
-            (rawYearText.includes('-') ||
-              rawYearText.includes('–') ||
-              rawYearText.includes('تا') ||
-              rawYearText.includes('—') ||
-              /\bto\b/i.test(rawYearText));
+            (parsedLegacyCentury && parsedLegacyCentury.isRange) ||
+            (hasCenturyWord &&
+              (rawYearText.includes('-') ||
+                rawYearText.includes('–') ||
+                rawYearText.includes('تا') ||
+                rawYearText.includes('—') ||
+                /\bto\b/i.test(rawYearText)));
 
           if (isCenturyRange) {
             setTimeMode('century_range');
-            const nums = rawYearText.match(/\d+/g);
-            if (nums && nums.length >= 2) {
-              setStartCenturyInput(nums[0]);
-              setEndCenturyInput(nums[1]);
+            if (parsedLegacyCentury) {
+              setStartCenturyInput(parsedLegacyCentury.startCentury.toString());
+              setEndCenturyInput(parsedLegacyCentury.endCentury.toString());
+              setStartCenturyEra(parsedLegacyCentury.startBC ? 'BC' : 'AD');
+              setEndCenturyEra(parsedLegacyCentury.endBC ? 'BC' : 'AD');
             } else {
-              setStartCenturyInput('10');
-              setEndCenturyInput('12');
+              const nums = normRawYearText.match(/\d+/g);
+              if (nums && nums.length >= 2) {
+                setStartCenturyInput(nums[0]);
+                setEndCenturyInput(nums[1]);
+              } else {
+                setStartCenturyInput('10');
+                setEndCenturyInput('12');
+              }
+              const isBC =
+                normalizedTimeFact.isBC ||
+                rawYearText.includes('پ.ز') ||
+                rawYearText.includes('پێش') ||
+                /\bbce?\b/i.test(rawYearText);
+              setStartCenturyEra(isBC ? 'BC' : 'AD');
+              setEndCenturyEra(isBC ? 'BC' : 'AD');
             }
-            const isBC =
-              factToEdit.isBC ||
-              rawYearText.includes('پ.ز') ||
-              rawYearText.includes('پێش') ||
-              /\bbce?\b/i.test(rawYearText);
-            setStartCenturyEra(isBC ? 'BC' : 'AD');
-            setEndCenturyEra(isBC ? 'BC' : 'AD');
-          } else if (hasCenturyWord || (!factToEdit.startYear && factToEdit.century)) {
+          } else if (hasCenturyWord || parsedLegacyCentury || (!normalizedTimeFact.startYear && normalizedTimeFact.century)) {
             setTimeMode('single_century');
-            const numMatch = rawYearText.match(/\d+/);
-            setStartCenturyInput(numMatch ? numMatch[0] : (factToEdit.centuryNumber ? Math.abs(factToEdit.centuryNumber).toString() : '1'));
-            const isBC =
-              factToEdit.isBC ||
-              (factToEdit.centuryNumber ? factToEdit.centuryNumber < 0 : false) ||
-              rawYearText.includes('پ.ز') ||
-              rawYearText.includes('پێش') ||
-              /\bbce?\b/i.test(rawYearText);
-            setStartCenturyEra(isBC ? 'BC' : 'AD');
-          } else if (typeof factToEdit.birthYear === 'number') {
-            setStartYearInput(Math.abs(factToEdit.birthYear).toString());
-            setStartEra(factToEdit.birthYear < 0 ? 'BC' : 'AD');
-            if (typeof factToEdit.deathYear === 'number') {
+            if (parsedLegacyCentury) {
+              setStartCenturyInput(parsedLegacyCentury.startCentury.toString());
+              setStartCenturyEra(parsedLegacyCentury.startBC ? 'BC' : 'AD');
+            } else {
+              const numMatch = normRawYearText.match(/\d+/);
+              setStartCenturyInput(
+                numMatch
+                  ? numMatch[0]
+                  : normalizedTimeFact.centuryNumber
+                  ? Math.abs(normalizedTimeFact.centuryNumber).toString()
+                  : '1'
+              );
+              const isBC =
+                normalizedTimeFact.isBC ||
+                (normalizedTimeFact.centuryNumber ? normalizedTimeFact.centuryNumber < 0 : false) ||
+                rawYearText.includes('پ.ز') ||
+                rawYearText.includes('پێش') ||
+                /\bbce?\b/i.test(rawYearText);
+              setStartCenturyEra(isBC ? 'BC' : 'AD');
+            }
+          } else if (typeof normalizedTimeFact.birthYear === 'number') {
+            setStartYearInput(Math.abs(normalizedTimeFact.birthYear).toString());
+            setStartEra(normalizedTimeFact.birthYear < 0 ? 'BC' : 'AD');
+            if (typeof normalizedTimeFact.deathYear === 'number') {
               setTimeMode('year_range');
-              setEndYearInput(Math.abs(factToEdit.deathYear).toString());
-              setEndEra(factToEdit.deathYear < 0 ? 'BC' : 'AD');
+              setEndYearInput(Math.abs(normalizedTimeFact.deathYear).toString());
+              setEndEra(normalizedTimeFact.deathYear < 0 ? 'BC' : 'AD');
             } else {
               setTimeMode('single_year');
               setEndYearInput('');
-              setEndEra(factToEdit.birthYear < 0 ? 'BC' : 'AD');
+              setEndEra(normalizedTimeFact.birthYear < 0 ? 'BC' : 'AD');
             }
-          } else if (typeof factToEdit.startYear === 'number') {
-            setStartYearInput(Math.abs(factToEdit.startYear).toString());
-            setStartEra(factToEdit.startYear < 0 ? 'BC' : 'AD');
+          } else if (typeof normalizedTimeFact.startYear === 'number') {
+            setStartYearInput(Math.abs(normalizedTimeFact.startYear).toString());
+            setStartEra(normalizedTimeFact.startYear < 0 ? 'BC' : 'AD');
             if (
-              typeof factToEdit.endYear === 'number' &&
-              factToEdit.endYear !== factToEdit.startYear
+              typeof normalizedTimeFact.endYear === 'number' &&
+              normalizedTimeFact.endYear !== normalizedTimeFact.startYear
             ) {
               setTimeMode('year_range');
-              setEndYearInput(Math.abs(factToEdit.endYear).toString());
-              setEndEra(factToEdit.endYear < 0 ? 'BC' : 'AD');
+              setEndYearInput(Math.abs(normalizedTimeFact.endYear).toString());
+              setEndEra(normalizedTimeFact.endYear < 0 ? 'BC' : 'AD');
             } else {
               setTimeMode('single_year');
               setEndYearInput('');
-              setEndEra(factToEdit.startYear < 0 ? 'BC' : 'AD');
+              setEndEra(normalizedTimeFact.startYear < 0 ? 'BC' : 'AD');
             }
           } else {
-            const span = getFactYearSpan(factToEdit, language);
+            const span = getFactYearSpan(normalizedTimeFact, language);
             setStartYearInput(Math.abs(span.startYear).toString());
             setStartEra(span.startYear < 0 ? 'BC' : 'AD');
             if (span.isRange && span.endYear !== span.startYear) {
@@ -1078,6 +1144,8 @@ export const FactEditorModal: React.FC<Props> = ({
     let formattedYear = '';
     let centuryLabel = '';
     let centuryNum = 1;
+    let parsedStartCentury: number | undefined;
+    let parsedEndCentury: number | undefined;
 
     if (timeMode === 'single_year') {
       const normStart = normalizeYearString(startYearInput.trim());
@@ -1139,6 +1207,7 @@ export const FactEditorModal: React.FC<Props> = ({
       formattedYear = formatKurdishCentury(c, isBC, false, language);
       centuryLabel = formatKurdishCentury(c, isBC, true, language);
       centuryNum = isBC ? -c : c;
+      parsedStartCentury = c;
     } else if (timeMode === 'century_range') {
       const normC1 = normalizeYearString(startCenturyInput.trim());
       const normC2 = normalizeYearString(endCenturyInput.trim());
@@ -1158,6 +1227,8 @@ export const FactEditorModal: React.FC<Props> = ({
       formattedYear = formatKurdishCenturyRange(c1, startBC, validC2, endBC, false, language);
       centuryLabel = formatKurdishCenturyRange(c1, startBC, validC2, endBC, true, language);
       centuryNum = span.startYear < 0 ? -c1 : c1;
+      parsedStartCentury = c1;
+      parsedEndCentury = validC2;
     }
 
     // Dynamic era assignment for new custom items
@@ -1272,8 +1343,8 @@ export const FactEditorModal: React.FC<Props> = ({
       isBC: finalStart < 0,
       century: centuryLabel,
       centuryNumber: centuryNum,
-      startCentury: (timeMode === 'single_century' || timeMode === 'century_range') ? (parseInt(startCenturyInput, 10) || 1) : undefined,
-      endCentury: timeMode === 'century_range' ? (parseInt(endCenturyInput, 10) || 1) : undefined,
+      startCentury: parsedStartCentury,
+      endCentury: parsedEndCentury,
       startCenturyBC: (timeMode === 'single_century' || timeMode === 'century_range') ? (startCenturyEra === 'BC') : undefined,
       endCenturyBC: timeMode === 'century_range' ? (endCenturyEra === 'BC') : undefined,
       lat: safeLat,
@@ -2765,7 +2836,7 @@ export const FactEditorModal: React.FC<Props> = ({
                           setYearError(null);
                         }}
                         className={`px-2 py-1 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
-                          startCenturyInput === num.toString()
+                          normalizeYearString(startCenturyInput.trim()) === num.toString()
                             ? 'liquid-glass-btn-active'
                             : `liquid-glass-btn ${isDark ? 'text-slate-300 hover:text-amber-300' : 'text-slate-700 hover:text-amber-800'}`
                         }`}
@@ -2844,7 +2915,7 @@ export const FactEditorModal: React.FC<Props> = ({
                           type="button"
                           onClick={() => setStartCenturyInput(n.toString())}
                           className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
-                            startCenturyInput === n.toString()
+                            normalizeYearString(startCenturyInput.trim()) === n.toString()
                               ? 'liquid-glass-btn-active'
                               : isDark ? 'bg-white/5 hover:bg-white/10 text-slate-300' : 'bg-slate-200/70 hover:bg-slate-300 text-slate-800'
                           }`}
@@ -2915,7 +2986,7 @@ export const FactEditorModal: React.FC<Props> = ({
                           type="button"
                           onClick={() => setEndCenturyInput(n.toString())}
                           className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
-                            endCenturyInput === n.toString()
+                            normalizeYearString(endCenturyInput.trim()) === n.toString()
                               ? 'liquid-glass-btn-active'
                               : isDark ? 'bg-white/5 hover:bg-white/10 text-slate-300' : 'bg-slate-200/70 hover:bg-slate-300 text-slate-800'
                           }`}

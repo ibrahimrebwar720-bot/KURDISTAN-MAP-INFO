@@ -1,6 +1,6 @@
 const TRANSLATION_MODELS = [
   { model: 'gemini-4-hydrogen', thinkingLevel: 'LOW', maxAttempts: 2 },
-  { model: 'gemini-3.1-flash-lite', thinkingLevel: 'MINIMAL', maxAttempts: 3 },
+  { model: 'gemini-3.1-flash-lite', thinkingLevel: 'MINIMAL', maxAttempts: 2 },
 ];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -30,17 +30,28 @@ function extractReadableError(rawMessage) {
   return trimmed || 'Translation failed';
 }
 
+function parseRetryAfterSeconds(rawText) {
+  const str = String(rawText || '');
+  const hmsMatch = str.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i);
+  if (hmsMatch) {
+    const hours = Number(hmsMatch[1] || 0);
+    const mins = Number(hmsMatch[2] || 0);
+    const secs = Math.ceil(Number(hmsMatch[3] || 0));
+    const total = hours * 3600 + mins * 60 + secs;
+    if (total > 0) return total;
+  }
+  const delayMatch = str.match(/retryDelay["']?\s*:\s*["']?(\d+(?:\.\d+)?)s/i);
+  if (delayMatch) {
+    const secs = Math.ceil(Number(delayMatch[1]));
+    if (secs > 0) return secs;
+  }
+  return undefined;
+}
+
 function classifyHttpError(status, rawText) {
   const readable = extractReadableError(rawText);
   const lower = `${rawText} ${readable}`.toLowerCase();
-
-  let retryAfterSeconds;
-  const retryMatch =
-    String(rawText).match(/retryDelay["']?\s*:\s*["']?(\d+)s/i) ||
-    String(rawText).match(/retry in\s+(\d+)s/i);
-  if (retryMatch) {
-    retryAfterSeconds = Number(retryMatch[1]);
-  }
+  const retryAfterSeconds = parseRetryAfterSeconds(rawText);
 
   if (
     status === 403 ||
@@ -53,6 +64,7 @@ function classifyHttpError(status, rawText) {
       statusCode: status === 403 ? 403 : 400,
       code: 'AUTH_ERROR',
       message: 'Please check your Gemini API key in host environment variables.',
+      detail: readable,
     };
   }
 
@@ -67,6 +79,7 @@ function classifyHttpError(status, rawText) {
       code: 'QUOTA_EXHAUSTED',
       message:
         'Free tier AI translation quota has been exceeded. Please select a billing-enabled Gemini API key or try again later.',
+      detail: readable,
       retryAfterSeconds,
     };
   }
@@ -81,6 +94,9 @@ function classifyHttpError(status, rawText) {
     lower.includes('high demand') ||
     lower.includes('overloaded') ||
     lower.includes('temporarily unavailable') ||
+    lower.includes('service unavailable') ||
+    lower.includes('try again later') ||
+    lower.includes('deadline expired') ||
     lower.includes('timeout') ||
     lower.includes('timed out') ||
     lower.includes('abort')
@@ -90,6 +106,7 @@ function classifyHttpError(status, rawText) {
       code: 'MODEL_UNAVAILABLE',
       message:
         'The AI translation model is currently experiencing high demand. Please try again in a few moments.',
+      detail: readable,
       retryAfterSeconds: retryAfterSeconds ?? 3,
     };
   }
@@ -98,6 +115,7 @@ function classifyHttpError(status, rawText) {
     statusCode: status >= 400 && status < 600 ? status : 500,
     code: 'API_ERROR',
     message: readable,
+    detail: readable,
   };
 }
 
@@ -107,6 +125,7 @@ async function callGeminiWithFallback(apiKey, buildPayload, validateParsed) {
     code: 'API_ERROR',
     message: 'Translation failed',
   };
+  let quotaParsedError = null;
 
   for (let i = 0; i < TRANSLATION_MODELS.length; i++) {
     const { model, thinkingLevel, maxAttempts } = TRANSLATION_MODELS[i];
@@ -124,7 +143,7 @@ async function callGeminiWithFallback(apiKey, buildPayload, validateParsed) {
             'User-Agent': 'aistudio-build',
           },
           body: JSON.stringify(body),
-          signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(25000) : undefined,
+          signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(20000) : undefined,
         });
 
         const text = await res.text();
@@ -139,11 +158,25 @@ async function callGeminiWithFallback(apiKey, buildPayload, validateParsed) {
             .replace(/^```(?:json)?\s*/i, '')
             .replace(/\s*```$/i, '');
           if (!cleanJson) {
-            throw new Error('Empty response from translation model');
+            throw Object.assign(new Error('Empty response from translation model'), {
+              statusCode: 503,
+              code: 'MODEL_UNAVAILABLE',
+            });
           }
-          const parsedJson = JSON.parse(cleanJson);
+          let parsedJson;
+          try {
+            parsedJson = JSON.parse(cleanJson);
+          } catch {
+            throw Object.assign(new Error('Malformed JSON from translation model'), {
+              statusCode: 503,
+              code: 'MODEL_UNAVAILABLE',
+            });
+          }
           if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
-            throw new Error('Invalid JSON object from translation model');
+            throw Object.assign(new Error('Invalid JSON object from translation model'), {
+              statusCode: 503,
+              code: 'MODEL_UNAVAILABLE',
+            });
           }
           if (typeof validateParsed === 'function') {
             validateParsed(parsedJson);
@@ -158,23 +191,24 @@ async function callGeminiWithFallback(apiKey, buildPayload, validateParsed) {
           throw parsed;
         }
 
-        if (parsed.code === 'MODEL_UNAVAILABLE') {
-          if (attempt < maxAttempts) {
-            const backoffMs = Math.min(3500, 800 * Math.pow(2, attempt - 1));
-            await sleep(backoffMs);
+        if (parsed.code === 'QUOTA_EXHAUSTED') {
+          if (!quotaParsedError) quotaParsedError = parsed;
+          if (
+            attempt === 1 &&
+            parsed.retryAfterSeconds &&
+            parsed.retryAfterSeconds > 0 &&
+            parsed.retryAfterSeconds <= 6
+          ) {
+            await sleep(parsed.retryAfterSeconds * 1000 + 250);
             continue;
           }
           break;
         }
 
-        if (parsed.code === 'QUOTA_EXHAUSTED') {
-          if (
-            attempt === 1 &&
-            parsed.retryAfterSeconds &&
-            parsed.retryAfterSeconds > 0 &&
-            parsed.retryAfterSeconds <= 10
-          ) {
-            await sleep(parsed.retryAfterSeconds * 1000 + 250);
+        if (parsed.code === 'MODEL_UNAVAILABLE') {
+          if (attempt < maxAttempts) {
+            const backoffMs = Math.min(2000, 650 * Math.pow(2, attempt - 1));
+            await sleep(backoffMs);
             continue;
           }
           break;
@@ -187,6 +221,10 @@ async function callGeminiWithFallback(apiKey, buildPayload, validateParsed) {
             throw err;
           }
           lastParsedError = err;
+          if (err.code === 'MODEL_UNAVAILABLE' && attempt < maxAttempts) {
+            await sleep(650 * attempt);
+            continue;
+          }
         } else {
           lastParsedError = {
             statusCode: 503,
@@ -194,7 +232,7 @@ async function callGeminiWithFallback(apiKey, buildPayload, validateParsed) {
             message: err instanceof Error ? err.message : 'Network error calling Gemini API',
           };
           if (attempt < maxAttempts) {
-            await sleep(900 * attempt);
+            await sleep(750 * attempt);
             continue;
           }
         }
@@ -202,7 +240,7 @@ async function callGeminiWithFallback(apiKey, buildPayload, validateParsed) {
     }
   }
 
-  throw lastParsedError;
+  throw quotaParsedError || lastParsedError;
 }
 
 const ALL_TRANSLATABLE_FIELDS = [
@@ -247,13 +285,32 @@ export async function handleTranslateFactRequest(request, env) {
       : [];
     const requestedFields =
       requestedFieldsRaw.length > 0 ? Array.from(new Set(requestedFieldsRaw)) : ALL_TRANSLATABLE_FIELDS;
-    const requestedSet = new Set(requestedFields);
     const isPartial = requestedFields.length < ALL_TRANSLATABLE_FIELDS.length;
 
     const extraCaptions = Array.isArray(fact.images)
       ? fact.images.map((img) => (typeof img?.caption === 'string' ? img.caption : ''))
       : [];
 
+    const activeFieldsToCall = requestedFields.filter((fieldKey) => {
+      if (fieldKey === 'imagesCaptions') {
+        return extraCaptions.some((c) => c.trim().length > 0);
+      }
+      const val = fact[fieldKey];
+      return typeof val === 'string' && val.trim().length > 0;
+    });
+
+    if (activeFieldsToCall.length === 0) {
+      const emptyTranslated = {};
+      for (const fieldKey of requestedFields) {
+        emptyTranslated[fieldKey] = fieldKey === 'imagesCaptions' ? extraCaptions.map(() => '') : '';
+      }
+      return jsonResponse({
+        translated: emptyTranslated,
+        meta: { notesExcluded: false },
+      });
+    }
+
+    const activeSet = new Set(activeFieldsToCall);
     const targetLangLabel =
       targetLanguage === 'ckb' ? 'Central Kurdish (Sorani / کوردی سۆرانی)' : 'English';
 
@@ -272,12 +329,12 @@ export async function handleTranslateFactRequest(request, env) {
     };
 
     const contextLines = [];
-    if (isPartial) {
+    if (isPartial || !activeSet.has('name')) {
       contextLines.push('Topic reference (DO NOT output unless requested as a <FIELD>):');
-      if (!requestedSet.has('name')) {
-        contextLines.push(`<CONTEXT name="topicName">${fact.name || ''}</CONTEXT>`);
+      if (!activeSet.has('name') && fact.name) {
+        contextLines.push(`<CONTEXT name="topicName">${fact.name}</CONTEXT>`);
       }
-      if (requestedSet.has('additionalNotes') && !requestedSet.has('fullText') && fact.fullText) {
+      if (activeSet.has('additionalNotes') && !activeSet.has('fullText') && fact.fullText) {
         contextLines.push(`<CONTEXT name="topicFullText">${fact.fullText}</CONTEXT>`);
       }
     }
@@ -287,7 +344,7 @@ export async function handleTranslateFactRequest(request, env) {
       'NEVER mix content from one field into another field, NEVER pull information from memory about a different topic, and NEVER alter the subject.',
       ...contextLines,
       '',
-      ...requestedFields.map((fieldKey) => fieldInputs[fieldKey]),
+      ...activeFieldsToCall.map((fieldKey) => fieldInputs[fieldKey]),
     ].join('\n');
 
     const systemInstruction =
@@ -301,8 +358,7 @@ export async function handleTranslateFactRequest(request, env) {
             '3. Convert Western digits (0123456789) into Kurdish/Eastern numerals (٠١٢٣٤٥٦٧٨٩) in Kurdish date/number strings where natural.',
             '4. Convert "BCE" / "BC" to "پ.ز" (پێش زایین) and "CE" / "AD" to "ز" (زایینی). Format centuries naturally in Kurdish Sorani (e.g., "سەدەی ١٢ی زایینی", "سەدەی ٧ی پ.ز"). For extreme prehistoric times older than 4000 BCE (such as "Paleolithic / Prehistoric Era" or 70,000 - 30,000 BCE), format century naturally as "سەردەمی بەردین / پێش‌مێژوو".',
             '5. Use established Kurdish historical orthography for cities and dynasties (e.g., هەولێر، سلێمانی، ئامەد، ئەردەڵان، بابان، سۆران، بادینان، بۆتان، ماد، حەسەنوەیهی، مەروانی، شەدادی، ئەیوبی، ئەشکەوتی شانەدەر).',
-            '6. If an input field is empty, return an empty string "" for that field.',
-            '7. For imagesCaptions, return an array of the exact same length as the input imagesCaptions array, translating each non-empty caption in exact order and preserving empty strings as "".',
+            '6. For imagesCaptions (when requested), return an array of the exact same length as the input imagesCaptions array, translating each non-empty caption in exact order and preserving empty strings as "".',
           ].join('\n')
         : [
             'You are an expert academic historian and strict translator specializing in Kurdish, Mesopotamian, Zagros, and Middle Eastern history.',
@@ -313,8 +369,7 @@ export async function handleTranslateFactRequest(request, env) {
             '3. Convert Kurdish/Eastern numerals (٠١٢٣٤٥٦٧٨٩) into standard Western Arabic numerals (0123456789).',
             '4. Convert "پ.ز" / "پێش زایین" to "BCE" and "ز" / "زایینی" to "CE". Format centuries naturally (e.g., "12th Century CE", "7th Century BCE"). For extreme prehistoric times older than 4000 BCE (such as 70,000 - 30,000 BCE or "سەدەی ٧٠٠ی پێش زایین"), format century naturally as "Paleolithic / Prehistoric Era" instead of "700th Century BCE".',
             '5. Use established English historical orthography for Kurdish entities and cities (e.g. Erbil, Sulaymaniyah, Amed / Diyarbakir, Ardalan, Baban, Soran, Badinan, Bohtan, Medes, Hasanwayhids, Marwanids, Shaddadids, Ayyubids, Shanidar Cave).',
-            '6. If an input field is empty, return an empty string "" for that field.',
-            '7. For imagesCaptions, return an array of the exact same length as the input imagesCaptions array, translating each non-empty caption in exact order and preserving empty strings as "".',
+            '6. For imagesCaptions (when requested), return an array of the exact same length as the input imagesCaptions array, translating each non-empty caption in exact order and preserving empty strings as "".',
           ].join('\n');
 
     const allSchemaProperties = {
@@ -336,11 +391,11 @@ export async function handleTranslateFactRequest(request, env) {
 
     const schemaProperties = {};
     const requiredFields = [];
-    for (const fieldKey of requestedFields) {
+    for (const fieldKey of activeFieldsToCall) {
       schemaProperties[fieldKey] = allSchemaProperties[fieldKey];
       requiredFields.push(fieldKey);
     }
-    if (requestedSet.has('additionalNotes')) {
+    if (activeSet.has('additionalNotes')) {
       schemaProperties.notesCoherentWithTopic = { type: 'BOOLEAN' };
       schemaProperties.notesDetectedOtherSubject = { type: 'STRING' };
       requiredFields.push('notesCoherentWithTopic', 'notesDetectedOtherSubject');
@@ -370,31 +425,37 @@ export async function handleTranslateFactRequest(request, env) {
       }),
       (data) => {
         const notesCoherent = data.notesCoherentWithTopic !== false;
-        for (const fieldKey of requestedFields) {
+        for (const fieldKey of activeFieldsToCall) {
           if (fieldKey === 'imagesCaptions') {
-            if (extraCaptions.some((c) => c.trim()) && !Array.isArray(data.imagesCaptions)) {
-              throw new Error('Missing imagesCaptions array');
+            if (!Array.isArray(data.imagesCaptions)) {
+              throw Object.assign(new Error('Missing imagesCaptions array'), {
+                statusCode: 503,
+                code: 'MODEL_UNAVAILABLE',
+              });
             }
             continue;
           }
           if (fieldKey === 'additionalNotes' && !notesCoherent) continue;
-          const sourceVal = String(fact[fieldKey] || '').trim();
           const outVal = typeof data[fieldKey] === 'string' ? data[fieldKey].trim() : '';
-          if (sourceVal && !outVal) {
-            throw new Error(`Empty translation for field "${fieldKey}"`);
+          if (!outVal) {
+            throw Object.assign(new Error(`Empty translation for field "${fieldKey}"`), {
+              statusCode: 503,
+              code: 'MODEL_UNAVAILABLE',
+            });
           }
         }
       }
     );
 
     const notesExcluded =
-      requestedSet.has('additionalNotes') &&
-      Boolean(String(fact.additionalNotes || '').trim()) &&
+      activeSet.has('additionalNotes') &&
       parsed.notesCoherentWithTopic === false;
 
     const translated = {};
     for (const fieldKey of requestedFields) {
-      if (fieldKey === 'additionalNotes') {
+      if (!activeSet.has(fieldKey)) {
+        translated[fieldKey] = fieldKey === 'imagesCaptions' ? extraCaptions.map(() => '') : '';
+      } else if (fieldKey === 'additionalNotes') {
         translated.additionalNotes = notesExcluded ? '' : parsed.additionalNotes;
       } else {
         translated[fieldKey] = parsed[fieldKey];
@@ -416,6 +477,7 @@ export async function handleTranslateFactRequest(request, env) {
       {
         error: err?.message || 'Translation failed',
         code: err?.code || 'API_ERROR',
+        ...(err?.detail ? { detail: err.detail } : {}),
         ...(err?.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
       },
       status
@@ -441,10 +503,11 @@ export async function handleTranslateCollectionRequest(request, env) {
     const name = body?.name;
     const description = body?.description;
     const targetLang = body?.targetLanguage === 'ckb' ? 'ckb' : 'en';
-    if (!name) {
+    if (!name || !String(name).trim()) {
       return jsonResponse({ error: 'Missing collection name.' }, 400);
     }
 
+    const hasDesc = Boolean(description && String(description).trim());
     const instructionText =
       targetLang === 'ckb'
         ? 'Translate this English historical category/collection name and short description into concise, accurate Central Kurdish (Sorani / کوردی سۆرانی).'
@@ -463,7 +526,15 @@ export async function handleTranslateCollectionRequest(request, env) {
         contents: [
           {
             role: 'user',
-            parts: [{ text: JSON.stringify({ name: name || '', description: description || '' }) }],
+            parts: [
+              {
+                text: JSON.stringify(
+                  hasDesc
+                    ? { name: String(name).trim(), description: String(description).trim() }
+                    : { name: String(name).trim() }
+                ),
+              },
+            ],
           },
         ],
         generationConfig: {
@@ -471,28 +542,41 @@ export async function handleTranslateCollectionRequest(request, env) {
           responseMimeType: 'application/json',
           responseSchema: {
             type: 'OBJECT',
-            properties: {
-              name: { type: 'STRING' },
-              description: { type: 'STRING' },
-            },
-            required: ['name', 'description'],
+            properties: hasDesc
+              ? {
+                  name: { type: 'STRING' },
+                  description: { type: 'STRING' },
+                }
+              : {
+                  name: { type: 'STRING' },
+                },
+            required: hasDesc ? ['name', 'description'] : ['name'],
           },
         },
       }),
       (data) => {
         if (typeof data.name !== 'string' || !data.name.trim()) {
-          throw new Error('Empty collection name in translation');
+          throw Object.assign(new Error('Empty collection name in translation'), {
+            statusCode: 503,
+            code: 'MODEL_UNAVAILABLE',
+          });
         }
       }
     );
 
-    return jsonResponse({ translated: parsed });
+    return jsonResponse({
+      translated: {
+        name: String(parsed.name || '').trim(),
+        description: hasDesc && typeof parsed.description === 'string' ? parsed.description.trim() : '',
+      },
+    });
   } catch (err) {
     const status = err?.statusCode || 500;
     return jsonResponse(
       {
         error: err?.message || 'Collection translation failed',
         code: err?.code || 'API_ERROR',
+        ...(err?.detail ? { detail: err.detail } : {}),
         ...(err?.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
       },
       status

@@ -51,6 +51,8 @@ import { useLanguage } from '../context/LanguageContext';
 import {
   loadKurdishFactsFromCloud,
   loadEnglishFactsFromCloud,
+  loadRawCloudFactsForAudit,
+  saveFactToCloud,
   saveNotesToCloud,
   updateFactLocationInCloud,
 } from '../services/firestoreHistoryService';
@@ -66,6 +68,12 @@ import {
   analyzeOverlappingFactLocations,
   LocationFixPlanItem,
 } from '../utils/locationDispersion';
+import {
+  analyzeCorruptedCenturyFacts,
+  DateRepairPlanItem,
+  reconcileFactCenturyFields,
+} from '../utils/centuryRepair';
+import { formatKurdishCentury, formatKurdishCenturyRange } from '../utils/yearUtils';
 
 interface Props {
   facts: FactItem[];
@@ -97,6 +105,7 @@ interface Props {
   onClose?: () => void;
   onLogoutAdmin?: () => void;
   onFactsLocationsFixed?: (updatedFacts: FactItem[]) => void;
+  onFactsDatesFixed?: (updatedFacts: FactItem[]) => void;
   initialSearchTerm?: string;
 }
 
@@ -144,6 +153,7 @@ export const FactsList: React.FC<Props> = ({
   onClose,
   onLogoutAdmin,
   onFactsLocationsFixed,
+  onFactsDatesFixed,
   initialSearchTerm,
 }) => {
   const { colorMode } = useTheme();
@@ -271,6 +281,220 @@ export const FactsList: React.FC<Props> = ({
     }
   };
 
+  // Admin Date & Century Repair (چاکسازی مێژوو و سەدە) states
+  const [isDateFixOpen, setIsDateFixOpen] = useState(false);
+  const [isLoadingDateAudit, setIsLoadingDateAudit] = useState(false);
+  const [dateFixPlan, setDateFixPlan] = useState<DateRepairPlanItem[]>([]);
+  const [dateFixEnCounterparts, setDateFixEnCounterparts] = useState<Map<number, FactItem>>(
+    () => new Map()
+  );
+  const [dateFixEnOnlyItems, setDateFixEnOnlyItems] = useState<DateRepairPlanItem[]>([]);
+  const [isFixingDates, setIsFixingDates] = useState(false);
+  const [dateFixProgress, setDateFixProgress] = useState<{ completed: number; total: number }>({
+    completed: 0,
+    total: 0,
+  });
+  const [dateFixNotice, setDateFixNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const suspiciousDatesPreviewCount = useMemo(() => {
+    if (!isAdmin) return 0;
+    return analyzeCorruptedCenturyFacts(facts, [], language).length;
+  }, [facts, isAdmin, language]);
+
+  const autoFixableDateItems = useMemo(
+    () => dateFixPlan.filter((item) => Boolean(item.proposedPatch)),
+    [dateFixPlan]
+  );
+
+  const openDateFixModal = async () => {
+    setIsDateFixOpen(true);
+    setIsLoadingDateAudit(true);
+    setDateFixNotice(null);
+    setDateFixProgress({ completed: 0, total: 0 });
+    try {
+      const [rawCkb, rawEn] = await Promise.all([
+        loadRawCloudFactsForAudit('ckb'),
+        loadRawCloudFactsForAudit('en'),
+      ]);
+      const enMap = new Map<number, FactItem>();
+      rawEn.forEach((f) => enMap.set(f.id, f));
+      setDateFixEnCounterparts(enMap);
+
+      const ckbPlan = analyzeCorruptedCenturyFacts(rawCkb, rawEn, 'ckb');
+      const ckbPlanIds = new Set(ckbPlan.map((p) => p.fact.id));
+      const enExtraPlan = analyzeCorruptedCenturyFacts(rawEn, rawCkb, 'en').filter(
+        (p) => !ckbPlanIds.has(p.fact.id) && Boolean(p.proposedPatch)
+      );
+
+      setDateFixPlan(ckbPlan);
+      setDateFixEnOnlyItems(enExtraPlan);
+    } catch (err) {
+      setDateFixNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to load cloud archives for date audit.',
+      });
+    } finally {
+      setIsLoadingDateAudit(false);
+    }
+  };
+
+  const handleApplyDateFixes = async () => {
+    const ckbTargets = dateFixPlan.filter((item) => Boolean(item.proposedPatch));
+    const total = ckbTargets.length + dateFixEnOnlyItems.length;
+    if (isFixingDates || total === 0) return;
+
+    setIsFixingDates(true);
+    setDateFixNotice(null);
+    setDateFixProgress({ completed: 0, total });
+
+    const savedCkb: FactItem[] = [];
+    const savedEn: FactItem[] = [];
+    const succeededCkbIds = new Set<number>();
+    const succeededEnOnlyIds = new Set<number>();
+    let failedCount = 0;
+    let firstErrorMsg = '';
+    const BATCH_SIZE = 5;
+
+    try {
+      for (let i = 0; i < ckbTargets.length; i += BATCH_SIZE) {
+        const chunk = ckbTargets.slice(i, i + BATCH_SIZE);
+        const results = await Promise.allSettled(
+          chunk.map(async (item) => {
+            const patch = item.proposedPatch!;
+            const updatedCkb: FactItem = {
+              ...item.fact,
+              ...patch,
+              year: item.proposedLabelCkb || patch.year || item.fact.year,
+              century:
+                patch.timeSpanType === 'century_range' && patch.startCentury
+                  ? formatKurdishCenturyRange(
+                      patch.startCentury,
+                      Boolean(patch.startCenturyBC ?? patch.isBC),
+                      patch.endCentury || patch.startCentury,
+                      Boolean(patch.endCenturyBC ?? patch.startCenturyBC ?? patch.isBC),
+                      true,
+                      'ckb'
+                    )
+                  : patch.startCentury
+                  ? formatKurdishCentury(
+                      patch.startCentury,
+                      Boolean(patch.startCenturyBC ?? patch.isBC),
+                      true,
+                      'ckb'
+                    )
+                  : patch.century || item.fact.century,
+            };
+            await saveFactToCloud(updatedCkb, 'ckb');
+            savedCkb.push(updatedCkb);
+            succeededCkbIds.add(updatedCkb.id);
+
+            const enMatch = dateFixEnCounterparts.get(item.fact.id);
+            if (enMatch) {
+              const enUpdated: FactItem = {
+                ...enMatch,
+                timeSpanType: updatedCkb.timeSpanType,
+                startYear: updatedCkb.startYear,
+                endYear: updatedCkb.endYear,
+                isBC: updatedCkb.isBC,
+                startCentury: updatedCkb.startCentury,
+                startCenturyBC: updatedCkb.startCenturyBC,
+                endCentury: updatedCkb.endCentury,
+                endCenturyBC: updatedCkb.endCenturyBC,
+                centuryNumber: updatedCkb.centuryNumber,
+                year: item.proposedLabelEn || enMatch.year,
+                century:
+                  updatedCkb.timeSpanType === 'century_range' && updatedCkb.startCentury
+                    ? formatKurdishCenturyRange(
+                        updatedCkb.startCentury,
+                        Boolean(updatedCkb.startCenturyBC ?? updatedCkb.isBC),
+                        updatedCkb.endCentury || updatedCkb.startCentury,
+                        Boolean(updatedCkb.endCenturyBC ?? updatedCkb.startCenturyBC ?? updatedCkb.isBC),
+                        true,
+                        'en'
+                      )
+                    : updatedCkb.startCentury
+                    ? formatKurdishCentury(
+                        updatedCkb.startCentury,
+                        Boolean(updatedCkb.startCenturyBC ?? updatedCkb.isBC),
+                        true,
+                        'en'
+                      )
+                    : enMatch.century,
+              };
+              await saveFactToCloud(enUpdated, 'en');
+              savedEn.push(enUpdated);
+            }
+          })
+        );
+        results.forEach((res) => {
+          if (res.status === 'rejected') {
+            failedCount += 1;
+            if (!firstErrorMsg) {
+              firstErrorMsg = res.reason instanceof Error ? res.reason.message : String(res.reason || '');
+            }
+          }
+        });
+        setDateFixProgress({
+          completed: Math.min(i + chunk.length, total),
+          total,
+        });
+      }
+
+      for (let i = 0; i < dateFixEnOnlyItems.length; i += BATCH_SIZE) {
+        const chunk = dateFixEnOnlyItems.slice(i, i + BATCH_SIZE);
+        const results = await Promise.allSettled(
+          chunk.map(async (item) => {
+            const reconciled = reconcileFactCenturyFields(
+              { ...item.fact, ...item.proposedPatch },
+              'en'
+            ).fact;
+            await saveFactToCloud(reconciled, 'en');
+            savedEn.push(reconciled);
+            succeededEnOnlyIds.add(reconciled.id);
+          })
+        );
+        results.forEach((res) => {
+          if (res.status === 'rejected') {
+            failedCount += 1;
+            if (!firstErrorMsg) {
+              firstErrorMsg = res.reason instanceof Error ? res.reason.message : String(res.reason || '');
+            }
+          }
+        });
+        setDateFixProgress({
+          completed: Math.min(ckbTargets.length + i + chunk.length, total),
+          total,
+        });
+      }
+
+      const activeLangSaved = language === 'en' ? savedEn : savedCkb;
+      if (activeLangSaved.length > 0) {
+        onFactsDatesFixed?.(activeLangSaved);
+      }
+
+      setDateFixPlan((prev) => prev.filter((p) => !succeededCkbIds.has(p.fact.id)));
+      setDateFixEnOnlyItems((prev) => prev.filter((p) => !succeededEnOnlyIds.has(p.fact.id)));
+
+      if (failedCount === 0) {
+        setDateFixNotice({
+          type: 'ok',
+          text: isEn
+            ? `Successfully repaired ${savedCkb.length} Kurdish and ${savedEn.length} English date records in Firestore ✓`
+            : `${formatDigits(savedCkb.length, language)} بابەتی کوردی و ${formatDigits(savedEn.length, language)} بابەتی ئینگلیزی بە سەرکەوتوویی چاک کرانەوە و پاشەکەوت کران ✓`,
+        });
+      } else {
+        setDateFixNotice({
+          type: 'err',
+          text: isEn
+            ? `Repaired ${savedCkb.length} entries, ${failedCount} failed${firstErrorMsg ? `: ${firstErrorMsg}` : '.'}`
+            : `${formatDigits(savedCkb.length, language)} بابەت چاک کران، بەڵام ${formatDigits(failedCount, language)} سەرنەکەوت${firstErrorMsg ? `: ${firstErrorMsg}` : '.'}`,
+        });
+      }
+    } finally {
+      setIsFixingDates(false);
+    }
+  };
+
   useEffect(() => {
     if (translatedFactIds) {
       setEnglishExistingIds(new Set(translatedFactIds));
@@ -379,13 +603,13 @@ export const FactsList: React.FC<Props> = ({
     } catch (err) {
       if (err instanceof TranslationApiError && err.isQuotaExceeded) {
         console.warn('Quick AI translate paused: quota exceeded (429).');
-        setStudioNotice({
-          type: 'err',
-          text: formatTranslationError(err, language),
-        });
       } else {
         console.error('Quick AI translate failed:', err);
       }
+      setStudioNotice({
+        type: 'err',
+        text: formatTranslationError(err, language),
+      });
       setTranslatedFeedback((prev) => ({ ...prev, [fact.id]: 'err' }));
     } finally {
       setTranslatingIds((prev) => {
@@ -842,6 +1066,29 @@ export const FactsList: React.FC<Props> = ({
 
                   <button
                     type="button"
+                    onClick={openDateFixModal}
+                    className={`h-9 px-2.5 sm:px-3 flex items-center gap-1.5 rounded-xl border font-bold text-xs shadow-sm transition-all cursor-pointer active:scale-95 ${
+                      suspiciousDatesPreviewCount > 0
+                        ? isDark
+                          ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/45'
+                          : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-400'
+                        : isDark
+                        ? 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 border-white/15'
+                        : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300'
+                    }`}
+                    title={isEn ? 'Audit and repair corrupted 1 CE centuries & dates' : 'پشکنین و چاکسازیکردنی سەدە و مێژووە تێکچووەکان (١ی زایینی)'}
+                  >
+                    <Calendar className="w-4 h-4 shrink-0" />
+                    <span>{isEn ? 'Fix Dates' : 'چاکسازی سەدە'}</span>
+                    {suspiciousDatesPreviewCount > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-md bg-rose-500 text-white font-black text-[10px] tabular-nums">
+                        {formatDigits(suspiciousDatesPreviewCount, language)}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={openAiStudio}
                     className="preserve-contrast h-9 px-2.5 sm:px-3 flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-bold text-xs shadow-sm transition-all cursor-pointer active:scale-95"
                     title={isEn ? 'AI Translation Studio' : 'ستۆدیۆی وەرگێڕانی AI'}
@@ -1099,6 +1346,36 @@ export const FactsList: React.FC<Props> = ({
 
       {/* Main Scrollable Content Area */}
       <main onScroll={handleScroll} className="flex-1 overflow-y-auto p-2 sm:p-5 lg:p-6 custom-scrollbar">
+        {!isAiStudioOpen && studioNotice && (
+          <div
+            className={`max-w-4xl mx-auto mb-3 p-2.5 px-3 rounded-xl text-xs font-medium flex items-center justify-between gap-2 border ${
+              studioNotice.type === 'ok'
+                ? isDark
+                  ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : isDark
+                ? 'bg-rose-500/15 border-rose-400/30 text-rose-200'
+                : 'bg-rose-50 border-rose-300 text-rose-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {studioNotice.type === 'ok' ? (
+                <Check className={`w-4 h-4 shrink-0 ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`} />
+              ) : (
+                <AlertCircle className={`w-4 h-4 shrink-0 ${isDark ? 'text-rose-400' : 'text-rose-700'}`} />
+              )}
+              <span>{studioNotice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStudioNotice(null)}
+              className="p-1 rounded-lg opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+              aria-label={isEn ? 'Dismiss notice' : 'داخستن'}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         {filteredFacts.length === 0 ? (
           <div className="h-full min-h-[300px] flex flex-col items-center justify-center p-6 text-center space-y-3">
             <div className={`w-14 h-14 rounded-[4px] mx-auto flex items-center justify-center border ${
@@ -2204,6 +2481,311 @@ export const FactsList: React.FC<Props> = ({
                     </div>
                   </div>
                 ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= ADMIN DATE & CENTURY REPAIR MODAL (چاکسازی سەدە و مێژوو) ================= */}
+      {isAdmin && isDateFixOpen && (
+        <div
+          className="fixed inset-0 z-[2000] flex items-center justify-center p-2.5 sm:p-4 bg-black/75 backdrop-blur-lg animate-fade-in"
+          onClick={() => !isFixingDates && setIsDateFixOpen(false)}
+        >
+          <div
+            dir={dir}
+            className={`relative w-full max-w-3xl max-h-[88dvh] flex flex-col rounded-3xl border overflow-hidden text-start ${
+              isDark
+                ? 'bg-[#070b16] border-amber-500/40 text-slate-100 shadow-[0_25px_80px_rgba(0,0,0,0.95)]'
+                : 'bg-white border-amber-300 text-slate-900 shadow-2xl'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div
+              className={`p-4 sm:p-5 border-b flex items-center justify-between gap-3 ${
+                isDark
+                  ? 'border-white/10 bg-gradient-to-r from-amber-950/60 via-[#0b1022] to-[#070b16]'
+                  : 'border-slate-200 bg-gradient-to-r from-amber-50 via-white to-slate-50'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 ${
+                    isDark
+                      ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                      : 'bg-amber-100 border-amber-300 text-amber-800'
+                  }`}
+                >
+                  <Calendar className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className={`text-sm sm:text-base font-black font-heading truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                    {isEn ? 'Repair Corrupted Centuries & 1 CE Dates' : 'چاکسازیکردنی سەدە و مێژووە تێکچووەکان'}
+                  </h3>
+                  <p className={`text-[11px] leading-snug ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                    {isEn
+                      ? 'Finds entries corrupted to 1 CE or holding hidden startCentury=1 fields and restores them from real centuries, counterpart translations, and text cues.'
+                      : 'ئەو بابەتانە دەدۆزێتەوە کە بوونەتە ١ی زایینی یان زانیاریی سەدەیان تێکچووە و لە دەق و ئەرشیفی هاوتاوە چاکیان دەکاتەوە.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isFixingDates}
+                onClick={() => setIsDateFixOpen(false)}
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer disabled:opacity-40 transition-colors ${
+                  isDark
+                    ? 'bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white border-white/10'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 border-slate-300'
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Action Toolbar */}
+            <div
+              className={`p-3 sm:p-4 border-b space-y-3 ${
+                isDark ? 'border-white/10 bg-[#0a0f1d]' : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                      autoFixableDateItems.length + dateFixEnOnlyItems.length > 0
+                        ? isDark
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-400/35'
+                          : 'bg-amber-100 text-amber-900 border-amber-300'
+                        : isDark
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/35'
+                        : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                    }`}
+                  >
+                    {isEn
+                      ? `${autoFixableDateItems.length + dateFixEnOnlyItems.length} auto-fixable · ${dateFixPlan.length - autoFixableDateItems.length} manual`
+                      : `${formatDigits(autoFixableDateItems.length + dateFixEnOnlyItems.length, language)} ئامادە بۆ چاکسازی خۆکار · ${formatDigits(dateFixPlan.length - autoFixableDateItems.length, language)} دەستی`}
+                  </span>
+                </div>
+
+                {autoFixableDateItems.length + dateFixEnOnlyItems.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isFixingDates || isLoadingDateAudit}
+                    onClick={handleApplyDateFixes}
+                    className="preserve-contrast px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer shadow-md transition-all"
+                  >
+                    {isFixingDates ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Check className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isFixingDates
+                        ? isEn
+                          ? 'Repairing & Saving...'
+                          : 'خەریکی چاکسازی و پاشەکەوت...'
+                        : isEn
+                        ? `Repair & Save All (${autoFixableDateItems.length + dateFixEnOnlyItems.length})`
+                        : `چاکسازیکردنی هەمووی (${formatDigits(autoFixableDateItems.length + dateFixEnOnlyItems.length, language)})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {isFixingDates && dateFixProgress.total > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-mono font-bold">
+                    <span className={isDark ? 'text-amber-300' : 'text-amber-800'}>
+                      {isEn ? 'Saving repaired dates to Firestore...' : 'پاشەکەوتکردنی سەدە چاککراوەکان لە بنکەی داتادا...'}
+                    </span>
+                    <span className={isDark ? 'text-emerald-300' : 'text-emerald-800'}>
+                      {formatDigits(dateFixProgress.completed, language)} / {formatDigits(dateFixProgress.total, language)}
+                    </span>
+                  </div>
+                  <div className={`w-full h-2 rounded-full overflow-hidden ${isDark ? 'bg-white/10' : 'bg-slate-200'}`}>
+                    <div
+                      className="h-full bg-gradient-to-r from-amber-500 to-emerald-400 transition-all duration-200"
+                      style={{
+                        width: `${Math.round((dateFixProgress.completed / dateFixProgress.total) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {dateFixNotice && (
+                <div
+                  className={`p-2.5 px-3 rounded-xl text-xs font-medium flex items-center gap-2 border ${
+                    dateFixNotice.type === 'ok'
+                      ? isDark
+                        ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                        : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                      : isDark
+                      ? 'bg-rose-500/15 border-rose-400/30 text-rose-200'
+                      : 'bg-rose-50 border-rose-300 text-rose-900'
+                  }`}
+                >
+                  {dateFixNotice.type === 'ok' ? (
+                    <Check className={`w-4 h-4 shrink-0 ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`} />
+                  ) : (
+                    <AlertCircle className={`w-4 h-4 shrink-0 ${isDark ? 'text-rose-400' : 'text-rose-700'}`} />
+                  )}
+                  <span>{dateFixNotice.text}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Audit List */}
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2 custom-scrollbar">
+              {isLoadingDateAudit ? (
+                <div className={`py-14 flex flex-col items-center justify-center gap-3 text-xs ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                  <Loader2 className={`w-7 h-7 animate-spin ${isDark ? 'text-amber-400' : 'text-amber-600'}`} />
+                  <span>{isEn ? 'Auditing Kurdish & English archives...' : 'پشکنینی هەردوو ئەرشیفی کوردی و ئینگلیزی...'}</span>
+                </div>
+              ) : dateFixPlan.length === 0 && dateFixEnOnlyItems.length === 0 ? (
+                <div className={`py-14 flex flex-col items-center justify-center text-center gap-2.5 text-xs ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                  <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${
+                    isDark ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-400' : 'bg-emerald-100 border-emerald-300 text-emerald-700'
+                  }`}>
+                    <Check className="w-6 h-6" />
+                  </div>
+                  <p className="font-bold text-sm">
+                    {isEn ? 'All dates & centuries are clean!' : 'هەموو سەدە و مێژووەکان ڕێکن و بێ کێشەن!'}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {dateFixPlan.map((item) => (
+                    <div
+                      key={item.fact.id}
+                      className={`p-2.5 sm:p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
+                        item.confidence === 'manual'
+                          ? isDark
+                            ? 'bg-rose-500/10 border-rose-400/35'
+                            : 'bg-rose-50 border-rose-300'
+                          : isDark
+                          ? 'bg-white/[0.03] border-white/10'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`text-xs sm:text-sm font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                            {item.fact.name}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                              item.confidence === 'exact'
+                                ? isDark
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
+                                  : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : item.confidence === 'suggested'
+                                ? isDark
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-400/30'
+                                  : 'bg-amber-100 text-amber-800 border-amber-300'
+                                : isDark
+                                ? 'bg-rose-500/20 text-rose-300 border-rose-400/40'
+                                : 'bg-rose-100 text-rose-800 border-rose-300'
+                            }`}
+                          >
+                            {item.confidence === 'exact'
+                              ? isEn ? 'Exact' : 'دڵنیا'
+                              : item.confidence === 'suggested'
+                              ? isEn ? 'Suggested' : 'پێشنیارکراو'
+                              : isEn ? 'Needs Edit' : 'پێویستی بە دەستکارییە'}
+                          </span>
+                        </div>
+                        <div className={`text-[11px] flex items-center gap-2 flex-wrap ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                          <span className={isDark ? 'text-rose-300 font-mono' : 'text-rose-700 font-mono'}>
+                            {item.currentLabel}
+                          </span>
+                          {item.proposedLabelCkb && (
+                            <>
+                              <span>→</span>
+                              <span className={isDark ? 'text-emerald-300 font-bold font-mono' : 'text-emerald-700 font-bold font-mono'}>
+                                {isEn ? item.proposedLabelEn : item.proposedLabelCkb}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                          {isEn ? item.sourceNoteEn : item.sourceNoteCkb}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {item.proposedPatch && (
+                          <button
+                            type="button"
+                            disabled={isFixingDates}
+                            onClick={() =>
+                              setDateFixPlan((prev) => prev.filter((p) => p.fact.id !== item.fact.id))
+                            }
+                            className={`p-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                              isDark
+                                ? 'bg-white/5 hover:bg-white/10 text-slate-400 border-white/10'
+                                : 'bg-white hover:bg-slate-100 text-slate-600 border-slate-300'
+                            }`}
+                            title={isEn ? 'Skip from batch' : 'لابردن لە لیستی چاکسازیی بەکۆمەڵ'}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onOpenEditFact && (
+                          <button
+                            type="button"
+                            disabled={isFixingDates}
+                            onClick={() => {
+                              setIsDateFixOpen(false);
+                              onOpenEditFact(item.fact);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                              isDark
+                                ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/40'
+                                : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300'
+                            }`}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>{isEn ? 'Edit' : 'دەستکاری'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {dateFixEnOnlyItems.map((item) => (
+                    <div
+                      key={`en-${item.fact.id}`}
+                      className={`p-2.5 sm:p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
+                        isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`text-xs sm:text-sm font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                            {item.fact.name}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md border text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border-indigo-400/30">
+                            EN Archive
+                          </span>
+                        </div>
+                        <div className={`text-[11px] flex items-center gap-2 flex-wrap ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                          <span>{item.currentLabel}</span>
+                          {item.proposedLabelEn && (
+                            <>
+                              <span>→</span>
+                              <span className={isDark ? 'text-emerald-300 font-bold' : 'text-emerald-700 font-bold'}>
+                                {item.proposedLabelEn}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </>
               )}
             </div>
           </div>

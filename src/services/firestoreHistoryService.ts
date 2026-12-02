@@ -151,6 +151,33 @@ export async function loadEnglishFactsFromCloud(): Promise<FactItem[]> {
 }
 
 /**
+ * Loads raw unsanitized documents from Firestore for Admin data-integrity audits
+ * (before runtime sanitization reconciles corrupted fields in memory).
+ */
+export async function loadRawCloudFactsForAudit(
+  lang: AppLanguage = 'ckb'
+): Promise<FactItem[]> {
+  try {
+    const colName = getFactsCollectionName(lang);
+    const snap = await getDocs(collection(db, colName));
+    const list: FactItem[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      if (data && typeof data.id === 'number') {
+        const item = data as FactItem;
+        if (lang === 'en' || !isCityFact(item)) {
+          list.push(item);
+        }
+      }
+    });
+    return list;
+  } catch (err) {
+    console.warn(`Failed to audit raw cloud facts (${lang}):`, err);
+    return loadStoredFacts(lang);
+  }
+}
+
+/**
  * Fetch a single fact from Firestore (or baseline) for a given language.
  */
 export async function getFactFromCloud(

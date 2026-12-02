@@ -61,6 +61,7 @@ interface Props {
     parentFactId?: number,
     allyFactIds?: number[]
   ) => void;
+  onFactTranslated?: (translatedFact: FactItem) => void;
 }
 
 export const FactDetailModal: React.FC<Props> = ({
@@ -75,6 +76,7 @@ export const FactDetailModal: React.FC<Props> = ({
   allFacts = [],
   onSelectFact,
   onSaveLinks,
+  onFactTranslated,
   totalFactsCount = 350,
 }) => {
   const { language, isEn, dir } = useLanguage();
@@ -240,6 +242,7 @@ export const FactDetailModal: React.FC<Props> = ({
         }
       }
       const outcome = await translateFactToEnglishDetailed(sourceFact);
+      onFactTranslated?.(outcome.fact);
       setAiTranslateFeedback({
         type: 'success',
         message: outcome.notesExcluded
@@ -510,53 +513,31 @@ export const FactDetailModal: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Custom / Curated Topic Images Carousel or Community Contribution Callout if no image */}
+          {/* Custom / Curated Topic Images Carousel or Compact Link Box if no image */}
           {(() => {
             if (allImages.length === 0) {
               return (
-                <div
-                  className={`relative rounded-2xl p-4 sm:p-5 border border-dashed text-center flex flex-col items-center justify-center gap-2.5 my-2 shadow-inner ${
-                    isDark
-                      ? 'border-amber-500/40 bg-gradient-to-b from-amber-500/[0.08] to-amber-500/[0.02]'
-                      : 'border-amber-500/50 bg-amber-50/70'
-                  }`}
-                >
-                  <div
-                    className={`w-11 h-11 rounded-2xl border flex items-center justify-center ${
-                      isDark
-                        ? 'bg-amber-500/20 border-amber-400/40 text-amber-400 shadow-[0_0_15px_rgba(245,158,11,0.25)]'
-                        : 'bg-amber-100 border-amber-300 text-amber-800 shadow-xs'
-                    }`}
-                  >
-                    <ImagePlus className="w-5 h-5 stroke-[2.2]" />
-                  </div>
-                  <div className="space-y-0.5">
-                    <h4 className={`text-xs sm:text-sm font-black font-heading ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                      {isEn
-                        ? 'No archival image has been added to this entry yet'
-                        : 'ئەم بابەتە هێشتا وێنەی فەرمی بۆ دانەنراوە'}
-                    </h4>
-                    <p className={`text-[11px] max-w-sm mx-auto leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                      {isEn
-                        ? 'Help enrich the historical atlas by submitting a verified image link for this topic.'
-                        : 'دەتوانیت هاوکار بیت لە دەوڵەمەندکردنی نەخشە بە دانانی بەستەری وێنەی شایستە بۆ ئەم دەسەڵاتە.'}
-                    </p>
-                  </div>
+                <div className="flex items-center my-1">
                   <button
                     type="button"
                     onClick={() => setIsSubmitPhotoOpen(true)}
-                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-black text-xs transition-all cursor-pointer active:scale-95 mt-1 ${
+                    className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-dashed text-xs font-bold transition-all cursor-pointer active:scale-95 ${
                       isDark
-                        ? 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-[0_0_20px_rgba(245,158,11,0.35)]'
-                        : 'preserve-contrast bg-gradient-to-r from-amber-700 to-amber-600 hover:from-amber-800 hover:to-amber-700 text-white shadow-md'
+                        ? 'border-amber-500/45 bg-amber-500/[0.08] hover:bg-amber-500/[0.16] text-amber-300'
+                        : 'border-amber-500/60 bg-amber-50/80 hover:bg-amber-100 text-amber-900'
                     }`}
+                    title={isEn ? 'Submit a photo link' : 'ناردنی لینکی وێنە بۆ ئەم بابەتە'}
                   >
-                    <ImagePlus className="w-4 h-4 stroke-[2.5]" />
-                    <span>
-                      {isEn
-                        ? 'Submit a Photo Link'
-                        : '(یارمەتی -kurdistan info map-بدە بۆ ناردنی لینکی وێنە)'}
+                    <span
+                      className={`w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
+                        isDark
+                          ? 'bg-amber-500/20 border-amber-400/40 text-amber-400'
+                          : 'bg-amber-100 border-amber-300 text-amber-800'
+                      }`}
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 stroke-[2.2]" />
                     </span>
+                    <span>{isEn ? 'Send Photo Link' : 'ناردنی لینکی وێنە'}</span>
                   </button>
                 </div>
               );

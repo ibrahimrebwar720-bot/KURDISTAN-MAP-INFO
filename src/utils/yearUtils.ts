@@ -1,11 +1,11 @@
 import { FactItem } from '../data/kurdishHistoryData';
 import type { AppLanguage } from '../context/LanguageContext';
 
-const CENTURY_WORD_MAP: Record<string, number> = {
+export const CENTURY_WORD_MAP: Record<string, number> = {
   'یەکەم': 1, 'دووەم': 2, 'سێیەم': 3, 'چوارەم': 4, 'پێنجەم': 5,
   'شەشەم': 6, 'حەوتەم': 7, 'هەشتەم': 8, 'نۆیەم': 9, 'دەیەم': 10,
   'یازدەیەم': 11, 'دوازدەیەم': 12, 'سێزدەیەم': 13, 'چواردەیەم': 14,
-  'پازدەیەم': 15, 'شازدەیەم': 16, 'حەڤدەیەم': 17, 'هەژدەیەم': 18,
+  'پازدەیەم': 15, 'شازدەیەم': 16, 'شانزدەیەم': 16, 'حەڤدەیەم': 17, 'هەژدەیەم': 18,
   'نۆزدەیەم': 19, 'بیستەم': 20, 'بیست و یەکەم': 21,
 };
 
@@ -222,6 +222,100 @@ function hasBCToken(str?: string): boolean {
   );
 }
 
+export interface ParsedCenturySpan {
+  startCentury: number;
+  startBC: boolean;
+  endCentury: number;
+  endBC: boolean;
+  isRange: boolean;
+}
+
+/**
+ * Extract single or range century info from Kurdish or English text (with Kurdish/Persian numeral normalization).
+ * Only matches strings that explicitly reference centuries (e.g. "سەدەی ١٦ی ز", "16th Century CE", "10th – 11th Century CE").
+ */
+export function extractCenturiesFromText(raw?: string): ParsedCenturySpan | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const normalized = normalizeYearString(trimmed);
+  const lower = normalized.toLowerCase();
+  const hasExplicitCenturyToken =
+    normalized.includes('سەدە') ||
+    /\bcentury\b/i.test(lower) ||
+    /\bc\.\s*(?:bce|ce|bc|ad)\b/i.test(lower) ||
+    /\b\d+(?:st|nd|rd|th)\s*(?:bce|ce|bc|ad)?\s*[-–—]\s*\d+(?:st|nd|rd|th)/i.test(lower);
+
+  if (!hasExplicitCenturyToken) return null;
+
+  const isRangeSeparator = /[-–—]|\bتا\b|\bto\b/i.test(normalized);
+  if (isRangeSeparator) {
+    const parts = normalized.split(/[-–—]|(?:\bتا\b)|(?:\bto\b)/i).map((p) => p.trim()).filter(Boolean);
+    const numParts = parts.filter((p) => /\d+/.test(p));
+    if (numParts.length >= 2) {
+      const m1 = numParts[0].match(/\d+/);
+      const m2 = numParts[1].match(/\d+/);
+      if (m1 && m2) {
+        const c1 = Math.max(1, parseInt(m1[0], 10));
+        const c2 = Math.max(1, parseInt(m2[0], 10));
+        if (c1 <= 40 && c2 <= 40) {
+          const p1BC = hasBCToken(numParts[0]);
+          const p2BC = hasBCToken(numParts[1]);
+          let startBC = p1BC;
+          let endBC = p2BC;
+          // If only the trailing side has BCE/پ.ز and leading side has no CE/ز token, both belong to BCE
+          if (!p1BC && p2BC && !numParts[0].includes('ز') && !/\bce\b|\bad\b/i.test(numParts[0])) {
+            startBC = true;
+          }
+          // If global text has BCE and neither part explicitly says CE
+          if (!startBC && !endBC && hasBCToken(normalized) && !normalized.includes('زایینی') && !/\bce\b/i.test(normalized)) {
+            startBC = true;
+            endBC = true;
+          }
+          return {
+            startCentury: c1,
+            startBC,
+            endCentury: c2,
+            endBC,
+            isRange: c1 !== c2 || startBC !== endBC,
+          };
+        }
+      }
+    }
+  }
+
+  const allNums = normalized.match(/\d+/g);
+  if (allNums && allNums.length >= 1) {
+    const c1 = Math.max(1, parseInt(allNums[0], 10));
+    if (c1 <= 40) {
+      const isBC = hasBCToken(normalized);
+      return {
+        startCentury: c1,
+        startBC: isBC,
+        endCentury: c1,
+        endBC: isBC,
+        isRange: false,
+      };
+    }
+  }
+
+  for (const [word, val] of Object.entries(CENTURY_WORD_MAP)) {
+    if (trimmed.includes(word)) {
+      const isBC = hasBCToken(trimmed);
+      return {
+        startCentury: val,
+        startBC: isBC,
+        endCentury: val,
+        endBC: isBC,
+        isRange: false,
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Extract numeric startYear and endYear from any FactItem.
  * Handles explicit startYear/endYear, birthYear/deathYear, or falls back to parsing year text.
@@ -235,6 +329,10 @@ export function getFactYearSpan(
   isRange: boolean;
   label: string;
 } {
+  const parsedCenturyFromYear = extractCenturiesFromText(fact.year);
+  const parsedCenturyFromField = extractCenturiesFromText(fact.century);
+  const explicitCentury = parsedCenturyFromYear || parsedCenturyFromField;
+
   // 1. Direct explicit numeric fields
   const explicitStart =
     typeof fact.startYear === 'number'
@@ -249,6 +347,30 @@ export function getFactYearSpan(
       : typeof fact.deathYear === 'number'
       ? fact.deathYear
       : undefined;
+
+  // Guard against corrupted 1 CE (startYear=1, endYear=100) when explicit century text names another century (e.g. "16th Century CE")
+  const isCorruptedFirstCenturySpan =
+    explicitStart === 1 &&
+    explicitEnd === 100 &&
+    explicitCentury !== null &&
+    (explicitCentury.startCentury !== 1 || explicitCentury.endCentury !== 1 || explicitCentury.startBC || explicitCentury.endBC);
+
+  if (isCorruptedFirstCenturySpan && explicitCentury) {
+    const span = explicitCentury.isRange
+      ? centuryRangeToYearSpan(
+          explicitCentury.startCentury,
+          explicitCentury.startBC,
+          explicitCentury.endCentury,
+          explicitCentury.endBC
+        )
+      : centuryToYearSpan(explicitCentury.startCentury, explicitCentury.startBC);
+    return {
+      startYear: span.startYear,
+      endYear: span.endYear,
+      isRange: true,
+      label: fact.year || fact.century || formatKurdishCentury(explicitCentury.startCentury, explicitCentury.startBC, false, lang),
+    };
+  }
 
   if (explicitStart !== undefined && explicitEnd !== undefined) {
     const s = Math.min(explicitStart, explicitEnd);
@@ -305,7 +427,24 @@ export function getFactYearSpan(
     };
   }
 
-  // 2. Parse from year string
+  // 2. Parse from year string (check century expressions BEFORE raw integer year extraction!)
+  if (parsedCenturyFromYear) {
+    const span = parsedCenturyFromYear.isRange
+      ? centuryRangeToYearSpan(
+          parsedCenturyFromYear.startCentury,
+          parsedCenturyFromYear.startBC,
+          parsedCenturyFromYear.endCentury,
+          parsedCenturyFromYear.endBC
+        )
+      : centuryToYearSpan(parsedCenturyFromYear.startCentury, parsedCenturyFromYear.startBC);
+    return {
+      startYear: span.startYear,
+      endYear: span.endYear,
+      isRange: true,
+      label: fact.year || formatKurdishYearRange(span.startYear, span.endYear, lang),
+    };
+  }
+
   const rawYear = fact.year ? normalizeYearString(fact.year) : '';
   if (rawYear) {
     const rangeParts = rawYear.split(/[-–—]|(\bتا\b)|(\bto\b)/i);

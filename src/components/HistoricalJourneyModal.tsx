@@ -170,6 +170,15 @@ function getFactYearDisplay(fact: FactItem, language: AppLanguage, isEn: boolean
       const isBc = fact.isBC || (typeof fact.startYear === 'number' && fact.startYear < 0);
       return isBc ? `${formatted} BCE` : `${formatted} CE`;
     }
+    if (
+      formatted.includes('پ.ز') ||
+      formatted.includes('پێش زایین') ||
+      formatted.includes('زایینی') ||
+      /(^|\s|\d)ز(\s|$)/.test(formatted) ||
+      formatted.includes('کۆچی')
+    ) {
+      return formatted;
+    }
     const isBc = fact.isBC || (typeof fact.startYear === 'number' && fact.startYear < 0);
     return isBc ? `${formatted} پ.ز` : `${formatted} زایینی`;
   }
@@ -864,52 +873,34 @@ export const HistoricalJourneyModal: React.FC<Props> = ({
                     </button>
                   </div>
                 ) : (
-                  <div
-                    className={`relative w-full h-36 sm:h-44 shrink-0 overflow-hidden flex flex-col items-center justify-center p-3 border-b text-center gap-2 ${
-                      isDark
-                        ? 'bg-gradient-to-br from-amber-950/20 via-[#101726] to-[#0a0f1d] border-white/10'
-                        : 'bg-gradient-to-br from-amber-50/70 via-slate-50 to-white border-slate-200'
-                    }`}
-                  >
-                    <div className="flex flex-col items-center justify-center gap-1.5 z-10">
-                      <div
-                        className="w-10 h-10 rounded-2xl flex items-center justify-center border shadow-inner"
-                        style={{
-                          backgroundColor: isDark ? 'rgba(245, 158, 11, 0.08)' : 'rgba(245, 158, 11, 0.12)',
-                          borderColor: `${catInfo.color || '#f59e0b'}40`,
-                        }}
-                      >
-                        <Landmark
-                          className="w-5 h-5"
-                          style={{ color: getAccessibleCategoryColor(catInfo.color || '#f59e0b', isDark) }}
-                        />
-                      </div>
-                      <span className={`text-[11px] font-medium ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                        {isEn
-                          ? 'No official archival photo added for this entry yet'
-                          : 'ئەم بابەتە هێشتا وێنەی فەرمی بۆ دانەنراوە'}
-                      </span>
-                    </div>
-
+                  <div className="px-4 sm:px-5 pt-3.5 pb-0 shrink-0 flex items-center justify-start">
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setFactToSubmitPhoto(factItem);
                       }}
-                      className="z-10 flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs shadow-md transition-all cursor-pointer active:scale-95"
+                      className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-dashed text-xs font-bold transition-all cursor-pointer active:scale-95 ${
+                        isDark
+                          ? 'border-amber-500/45 bg-amber-500/[0.08] hover:bg-amber-500/[0.16] text-amber-300'
+                          : 'border-amber-500/60 bg-amber-50/80 hover:bg-amber-100 text-amber-900'
+                      }`}
                       title={
                         isEn
                           ? 'Contribute an archival photo URL for Kurdistan Info Map'
-                          : 'یارمەتی -kurdistan info map- بدە بۆ ناردنی لینکی وێنە'
+                          : 'ناردنی لینکی وێنە بۆ ئەم بابەتە'
                       }
                     >
-                      <ImagePlus className="w-3.5 h-3.5 stroke-[2.5]" />
-                      <span>
-                        {isEn
-                          ? 'Contribute Archival Photo URL'
-                          : '(یارمەتی -kurdistan info map- بدە بۆ ناردنی لینکی وێنە)'}
+                      <span
+                        className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 ${
+                          isDark
+                            ? 'bg-amber-500/20 border-amber-400/40 text-amber-400'
+                            : 'bg-amber-100 border-amber-300 text-amber-800'
+                        }`}
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 stroke-[2.2]" />
                       </span>
+                      <span>{isEn ? 'Send Photo Link' : 'ناردنی لینکی وێنە'}</span>
                     </button>
                   </div>
                 )}

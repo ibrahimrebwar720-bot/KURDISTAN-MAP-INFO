@@ -2,6 +2,13 @@ import {
   handleTranslateFactRequest,
   handleTranslateCollectionRequest,
 } from './functions/_geminiTranslate.js';
+import {
+  handleBotSearchRequest,
+  handleBotTopicRequest,
+  handleTelegramWebhookRequest,
+  handleTelegramSetupRequest,
+  handleTelegramStatusRequest,
+} from './functions/_telegramBot.js';
 
 export default {
   async fetch(request, env) {
@@ -23,6 +30,26 @@ export default {
 
     if (url.pathname === '/api/translate-collection' && request.method === 'POST') {
       return handleTranslateCollectionRequest(request, env);
+    }
+
+    if (url.pathname === '/api/bot/search' && (request.method === 'GET' || request.method === 'OPTIONS')) {
+      return handleBotSearchRequest(request, env);
+    }
+
+    if (url.pathname === '/api/bot/topic' && (request.method === 'GET' || request.method === 'OPTIONS')) {
+      return handleBotTopicRequest(request, env);
+    }
+
+    if (url.pathname === '/api/telegram/webhook' && request.method === 'POST') {
+      return handleTelegramWebhookRequest(request, env);
+    }
+
+    if (url.pathname === '/api/telegram/setup' && request.method === 'POST') {
+      return handleTelegramSetupRequest(request, env);
+    }
+
+    if (url.pathname === '/api/telegram/status' && request.method === 'GET') {
+      return handleTelegramStatusRequest(request, env);
     }
 
     if (url.pathname.startsWith('/api/')) {

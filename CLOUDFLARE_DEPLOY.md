@@ -91,3 +91,18 @@ npx wrangler pages deploy dist --project-name=kurdistan-map-info
 - ناوی گۆڕاو: `VITE_GOOGLE_MAPS_API_KEY`
 - بەهاکەی: کلیلەکەت
 *(ئەگەر کلیلیش دانەنێیت، نەخشەی Leaflet بە بێ کێشە کار دەکات).*
+
+٣. **بۆ کارکردنی بۆتی تێلیگرام لەسەر هەمان هۆستی Cloudflare (ئیختیاری):**
+- `TELEGRAM_BOT_TOKEN`: ئەو تۆکنەی لە `@BotFather` لە تێلیگرام وەرتگرتووە (وەک **Secret** زیادی بکە).
+- `TELEGRAM_WEBHOOK_SECRET`: وشەیەکی نهێنی هەڕەمەکی خۆت داینێ بۆ پاراستنی وێبهووکەکە (وەک **Secret** زیادی بکە).
+- `PUBLIC_SITE_URL`: ناونیشانی سەرەکی وێبسایتەکەت (بۆ نموونە `https://kurdistan-map-info.pages.dev`) تا دوگمەی «خوێندنەوەی تەواو» ڕاستەوخۆ وێبسایتەکەت بکاتەوە.
+
+دوای دیپلۆیکردن و دانانی گۆڕاوەکان، تەنها یەک جار ئەم داواکارییە بنێرە بۆ بەستنەوەی بۆتەکە بە ماڵپەڕەکەتەوە:
+```bash
+curl -X POST "https://YOUR_DOMAIN/api/telegram/setup" \
+  -H "Authorization: Bearer YOUR_TELEGRAM_WEBHOOK_SECRET"
+```
+
+هەروەها APIـی گەڕانی گشتی لەسەر هەمان ماڵپەڕ ئامادەیە:
+- گەڕان: `GET https://YOUR_DOMAIN/api/bot/search?q=بابان`
+- هێنانی بابەت بە ID: `GET https://YOUR_DOMAIN/api/bot/topic?id=120`

@@ -1135,6 +1135,17 @@ export default function App() {
                     : `${updatedList.length} پۆینتی تێکەڵبوو بەسەر پارێزگاکاندا پەرت کران ✓`
                 );
               }}
+              onFactsDatesFixed={(updatedList) => {
+                const updatedById = new Map(updatedList.map((f) => [f.id, f]));
+                setFacts((prev) => prev.map((f) => updatedById.get(f.id) || f));
+                setSelectedFact((prev) => (prev && updatedById.get(prev.id)) || prev);
+                setDetailFact((prev) => (prev && updatedById.get(prev.id)) || prev);
+                showSyncToast(
+                  language === 'en'
+                    ? `Repaired ${updatedList.length} date & century entries ✓`
+                    : `${updatedList.length} سەدە و مێژوو بە سەرکەوتوویی چاک کرانەوە ✓`
+                );
+              }}
               initialSearchTerm={directorySearchTerm}
             />
           </div>
@@ -1193,6 +1204,23 @@ export default function App() {
             handleOpenDetail(fact);
           }}
           onSaveLinks={handleSaveLinks}
+          onFactTranslated={(translatedFact: FactItem) => {
+            setTranslatedFactIds((prev) => {
+              const next = new Set(prev);
+              next.add(translatedFact.id);
+              return next;
+            });
+            if (language === 'en') {
+              setFacts((prev) => {
+                const exists = prev.some((f) => f.id === translatedFact.id);
+                return exists
+                  ? prev.map((f) => (f.id === translatedFact.id ? translatedFact : f))
+                  : [translatedFact, ...prev];
+              });
+              setDetailFact((prev) => (prev && prev.id === translatedFact.id ? translatedFact : prev));
+              setSelectedFact((prev) => (prev && prev.id === translatedFact.id ? translatedFact : prev));
+            }
+          }}
         />
 
         {/* Admin Secret PIN Verification Modal */}

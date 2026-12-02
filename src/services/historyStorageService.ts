@@ -7,6 +7,7 @@ import {
   PhotoSubmission,
 } from '../types/history';
 import { inferCenturyAndYearForFact } from '../utils/centuryUtils';
+import { reconcileFactCenturyFields } from '../utils/centuryRepair';
 import { resolveImageUrl } from '../utils/imageUtils';
 import type { AppLanguage } from '../context/LanguageContext';
 
@@ -213,23 +214,27 @@ function normalizeOverlayBoundsFromCloud(
 }
 
 export function sanitizeFact(fact: any, lang: AppLanguage = 'ckb'): FactItem {
-  const latNum = Number(fact?.lat);
-  const lngNum = Number(fact?.lng);
-  const dateInfo = inferCenturyAndYearForFact(fact, lang);
-  const cat = getCategoryInfo(fact, lang);
+  const reconciled = reconcileFactCenturyFields(fact || {}, lang).fact;
+  const latNum = Number(reconciled?.lat);
+  const lngNum = Number(reconciled?.lng);
+  const dateInfo = inferCenturyAndYearForFact(reconciled, lang);
+  const cat = getCategoryInfo(reconciled, lang);
 
   return {
-    ...fact,
+    ...reconciled,
     lat: Number.isFinite(latNum) && latNum >= -90 && latNum <= 90 ? latNum : 36.8,
     lng: Number.isFinite(lngNum) && lngNum >= -180 && lngNum <= 180 ? lngNum : 44.5,
     category: cat.id,
     tag: cat.id,
     collectionId: cat.id,
-    year: fact?.year || dateInfo.year,
-    century: fact?.century || dateInfo.century,
-    centuryNumber: typeof fact?.centuryNumber === 'number' ? fact.centuryNumber : dateInfo.centuryNumber,
-    territoryPolygon: normalizePolygonFromCloud(fact?.territoryPolygon),
-    overlayBounds: normalizeOverlayBoundsFromCloud(fact?.overlayBounds),
+    year: reconciled?.year || dateInfo.year,
+    century: reconciled?.century || dateInfo.century,
+    centuryNumber:
+      typeof reconciled?.centuryNumber === 'number'
+        ? reconciled.centuryNumber
+        : dateInfo.centuryNumber,
+    territoryPolygon: normalizePolygonFromCloud(reconciled?.territoryPolygon),
+    overlayBounds: normalizeOverlayBoundsFromCloud(reconciled?.overlayBounds),
     imageUrl: (() => {
       if (typeof fact?.imageUrl !== 'string' || !fact.imageUrl.trim()) return undefined;
       const trimmed = fact.imageUrl.trim();

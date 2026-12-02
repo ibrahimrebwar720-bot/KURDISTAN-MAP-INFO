@@ -2,7 +2,11 @@ import { AppLanguage } from '../context/LanguageContext';
 import { FactItem } from '../data/kurdishHistoryData';
 import { CollectionItem } from '../types/history';
 import { getProvinceById, matchFactToProvince } from '../data/kurdishProvincesData';
-import { formatYearRange } from '../utils/yearUtils';
+import {
+  formatYearRange,
+  formatKurdishCentury,
+  formatKurdishCenturyRange,
+} from '../utils/yearUtils';
 import { getFactFromCloud, saveFactToCloud } from './firestoreHistoryService';
 
 export type TranslatableFactField =
@@ -106,6 +110,11 @@ export function formatTranslationError(err: unknown, language: AppLanguage): str
     return isEn
       ? 'Daily Free Tier AI translation limit reached. To translate more items now, select a billing-enabled Gemini API key in Settings > Secrets, or try again tomorrow.'
       : 'سنووری ڕۆژانەی وەرگێڕانی AI لە پلانی خۆڕایی (Free Tier) پڕبووەتەوە. بۆ بەردەوامبوون، کلیلی Gemini API ی خاوەن Billing لە Settings > Secrets هەڵبژێرە یان سبەینێ هەوڵ بدەرەوە.';
+  }
+  if (err instanceof TranslationApiError && err.code === 'AUTH_ERROR') {
+    return isEn
+      ? 'The Gemini API key is missing or invalid. Please check your Gemini API key in Settings > Secrets.'
+      : 'کلیلی Gemini API بوونی نییە یان دروست نییە. تکایە لە Settings > Secrets کلیلی Gemini API بپشکنە یان نوێی بکەرەوە.';
   }
   if (err instanceof TranslationApiError && err.code === 'MISSING_HOST_API_KEY') {
     return isEn
@@ -252,30 +261,19 @@ export async function translateFactToLanguageDetailed(
     }
   }
 
-  let response: Response | null = null;
-  for (let clientAttempt = 1; clientAttempt <= 2; clientAttempt++) {
-    response = await fetch('/api/translate-fact', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        fact: sourceFact,
-        targetLanguage,
-        ...(effectiveFields ? { fieldsToTranslate: effectiveFields } : {}),
-      }),
-    });
+  const response = await fetch('/api/translate-fact', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      fact: sourceFact,
+      targetLanguage,
+      ...(effectiveFields ? { fieldsToTranslate: effectiveFields } : {}),
+    }),
+  });
 
-    if (response.ok) break;
-
-    if (
-      clientAttempt === 1 &&
-      (response.status === 503 || response.status === 502 || response.status === 504)
-    ) {
-      await new Promise((r) => setTimeout(r, 1800));
-      continue;
-    }
-
+  if (!response.ok) {
     let errorMessage = `HTTP ${response.status}`;
     let errorCode: string | undefined;
     let retryAfterSeconds: number | undefined;
@@ -290,10 +288,6 @@ export async function translateFactToLanguageDetailed(
       // ignore json parse error
     }
     throw new TranslationApiError(errorMessage, response.status, errorCode, retryAfterSeconds);
-  }
-
-  if (!response || !response.ok) {
-    throw new TranslationApiError('Translation service unavailable', 503, 'MODEL_UNAVAILABLE');
   }
 
   const contentType = response.headers.get('content-type') || '';
@@ -890,10 +884,59 @@ export async function syncFactNonTextFieldsToLanguage(
       })
     : undefined;
 
-  const syncedYear =
-    typeof sourceFact.startYear === 'number'
-      ? formatYearRange(sourceFact.startYear, sourceFact.endYear, targetLanguage)
-      : existingTarget.year;
+  const isSingleCentury =
+    sourceFact.timeSpanType === 'single_century' &&
+    typeof sourceFact.startCentury === 'number' &&
+    sourceFact.startCentury >= 1;
+  const isCenturyRange =
+    sourceFact.timeSpanType === 'century_range' &&
+    typeof sourceFact.startCentury === 'number' &&
+    sourceFact.startCentury >= 1;
+
+  const syncedYear = isSingleCentury
+    ? formatKurdishCentury(
+        sourceFact.startCentury!,
+        Boolean(sourceFact.startCenturyBC ?? sourceFact.isBC),
+        false,
+        targetLanguage
+      )
+    : isCenturyRange
+    ? formatKurdishCenturyRange(
+        sourceFact.startCentury!,
+        Boolean(sourceFact.startCenturyBC ?? sourceFact.isBC),
+        sourceFact.endCentury || sourceFact.startCentury!,
+        Boolean(sourceFact.endCenturyBC ?? sourceFact.startCenturyBC ?? sourceFact.isBC),
+        false,
+        targetLanguage
+      )
+    : typeof sourceFact.startYear === 'number'
+    ? formatYearRange(sourceFact.startYear, sourceFact.endYear, targetLanguage)
+    : existingTarget.year;
+
+  const syncedCentury = isSingleCentury
+    ? formatKurdishCentury(
+        sourceFact.startCentury!,
+        Boolean(sourceFact.startCenturyBC ?? sourceFact.isBC),
+        true,
+        targetLanguage
+      )
+    : isCenturyRange
+    ? formatKurdishCenturyRange(
+        sourceFact.startCentury!,
+        Boolean(sourceFact.startCenturyBC ?? sourceFact.isBC),
+        sourceFact.endCentury || sourceFact.startCentury!,
+        Boolean(sourceFact.endCenturyBC ?? sourceFact.startCenturyBC ?? sourceFact.isBC),
+        true,
+        targetLanguage
+      )
+    : typeof sourceFact.centuryNumber === 'number' && sourceFact.centuryNumber !== 0
+    ? formatKurdishCentury(
+        Math.abs(sourceFact.centuryNumber),
+        sourceFact.centuryNumber < 0,
+        true,
+        targetLanguage
+      )
+    : existingTarget.century;
 
   const mergedTarget: FactItem = {
     ...existingTarget,
@@ -911,6 +954,7 @@ export async function syncFactNonTextFieldsToLanguage(
     birthYear: sourceFact.birthYear,
     deathYear: sourceFact.deathYear,
     isBC: sourceFact.isBC,
+    century: syncedCentury,
     centuryNumber: sourceFact.centuryNumber,
     timeSpanType: sourceFact.timeSpanType,
     startCentury: sourceFact.startCentury,
