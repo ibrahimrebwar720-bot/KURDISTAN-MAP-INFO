@@ -26,6 +26,7 @@ const SELECTED_FIELDS = [
   'region',
   'tag',
   'category',
+  'collectionId',
   'imageUrl',
   'images',
 ];
@@ -225,6 +226,7 @@ function normalizeFactRecord(rawFields) {
     region: String(rawFields?.region || '').trim(),
     tag: String(rawFields?.tag || '').trim(),
     category: String(rawFields?.category || rawFields?.tag || '').trim(),
+    collectionId: String(rawFields?.collectionId || '').trim(),
     imageUrl,
   };
 
@@ -560,4 +562,300 @@ export async function getLatestTopics(options = {}) {
   return [...catalog]
     .sort((a, b) => b.id - a.id)
     .slice(0, Math.max(1, Math.min(10, limit)));
+}
+
+const UNIFIED_BOT_CATEGORIES = [
+  { id: 'all', icon: '🌟', nameCkb: 'هەموو بابەتەکان', nameEn: 'All Topics' },
+  { id: 'principality', icon: '👑', nameCkb: 'میرنشین و دەسەڵاتەکان', nameEn: 'Principalities & Empires' },
+  { id: 'civilization', icon: '🏺', nameCkb: 'شارستانییەتەکان', nameEn: 'Civilizations' },
+  { id: 'leader', icon: '⚔️', nameCkb: 'سەرکردەکان', nameEn: 'Leaders & Rulers' },
+  { id: 'scholar', icon: '📜', nameCkb: 'زانا و شاعیر و ئەدیبان', nameEn: 'Scholars & Poets' },
+  { id: 'official', icon: '🏛', nameCkb: 'وەزیر و کاربەدەستان', nameEn: 'Ministers & Statesmen' },
+  { id: 'other_figure', icon: '✨', nameCkb: 'کەسایەتی تر', nameEn: 'Notable Figures' },
+  { id: 'castle', icon: '🏰', nameCkb: 'قەڵاکان', nameEn: 'Castles & Citadels' },
+  { id: 'battle', icon: '🛡', nameCkb: 'جەنگ و ڕووداوەکان', nameEn: 'Battles & Events' },
+  { id: 'monument', icon: '🗿', nameCkb: 'شوێنەوار', nameEn: 'Archaeological Sites' },
+];
+
+const memoryCollectionsCache = new Map();
+
+function resolveCategoryIdForFact(fact, customIdsSet) {
+  if (!fact) return 'principality';
+  const rawCol = String(fact.collectionId || '').trim();
+  if (rawCol && customIdsSet && customIdsSet.has(rawCol)) {
+    return rawCol;
+  }
+
+  const raw = String(fact.category || fact.tag || fact.collectionId || '').toLowerCase().trim();
+
+  if (
+    raw === 'principality' ||
+    raw === 'empire' ||
+    raw === 'powers' ||
+    raw === 'state' ||
+    raw === 'میرنشینەکان' ||
+    raw === 'میرنشین' ||
+    raw === 'ئیمپراتۆرییەتەکان' ||
+    raw === 'ئیمپراتۆریەت' ||
+    raw === 'دەسەڵات' ||
+    raw === 'دەوڵەت' ||
+    raw.includes('میرنشین') ||
+    raw.includes('ئیمپراتۆریەت')
+  ) {
+    return 'principality';
+  }
+  if (raw === 'civilization' || raw === 'culture' || raw === 'شارستانییەتەکان' || raw === 'شارستانییەت') {
+    return 'civilization';
+  }
+  if (
+    raw === 'leader' ||
+    raw === 'leaders' ||
+    raw === 'commander' ||
+    raw === 'commanders' ||
+    raw === 'سەرکردەکان' ||
+    raw === 'سەرکردە' ||
+    raw === 'فەرماندە' ||
+    raw === 'فەرماندەکان' ||
+    raw === 'ڕابەر' ||
+    raw === 'ڕابەران' ||
+    raw === 'پێشەوا' ||
+    raw === 'پێشەوایان'
+  ) {
+    return 'leader';
+  }
+  if (
+    raw === 'scholar' ||
+    raw === 'scholars' ||
+    raw === 'زانایان' ||
+    raw === 'زانا' ||
+    raw === 'زانا و شاعیر و ئەدیبان' ||
+    raw === 'شاعیر' ||
+    raw === 'شاعیران' ||
+    raw === 'ئەدیب' ||
+    raw === 'ئەدیبان'
+  ) {
+    return 'scholar';
+  }
+  if (
+    raw === 'official' ||
+    raw === 'officials' ||
+    raw === 'minister' ||
+    raw === 'ministers' ||
+    raw === 'وەزیر و کاربەدەستان' ||
+    raw === 'وەزیر' ||
+    raw === 'کاربەدەست'
+  ) {
+    return 'official';
+  }
+  if (raw === 'castle' || raw === 'capital' || raw === 'قەڵاکان' || raw === 'قەڵا') {
+    return 'castle';
+  }
+  if (
+    raw === 'monument' ||
+    raw === 'monuments' ||
+    raw === 'archaeology' ||
+    raw === 'ruins' ||
+    raw === 'heritage' ||
+    raw === 'شوێنەوار' ||
+    raw === 'شوێنەوارەکان' ||
+    raw === 'شوێنەواری'
+  ) {
+    return 'monument';
+  }
+  if (raw === 'battle' || raw === 'battles' || raw === 'جەنگ و ڕووداوەکان' || raw === 'جەنگ') {
+    return 'battle';
+  }
+
+  const nameDesc = `${fact.name || ''} ${fact.desc || ''}`.toLowerCase();
+  if (
+    raw === 'rulers' ||
+    raw === 'سەرۆک' ||
+    nameDesc.includes('سەرکردە') ||
+    nameDesc.includes('فەرماندە') ||
+    nameDesc.includes('پێشەوا') ||
+    nameDesc.includes('ڕابەر') ||
+    nameDesc.includes('مەلیک') ||
+    nameDesc.includes('سەرۆک') ||
+    nameDesc.includes('قازی محەمەد') ||
+    nameDesc.includes('شێخ مەحموود') ||
+    nameDesc.includes('شێخ مەحمود') ||
+    nameDesc.includes('سەڵاحەدین') ||
+    nameDesc.includes('شێخ سەعید') ||
+    nameDesc.includes('سەید ڕەزا') ||
+    nameDesc.includes('ئیحسان نوری') ||
+    nameDesc.includes('سمکۆ') ||
+    nameDesc.includes('مستەفا بارزانی') ||
+    nameDesc.includes('شێخ عوبەیدوڵڵا') ||
+    nameDesc.includes('خان لەپ زێڕین') ||
+    nameDesc.includes('بەدرخان پاشا') ||
+    nameDesc.includes('پاشای گەورە') ||
+    nameDesc.includes('پاشای کۆرە') ||
+    nameDesc.includes('کەریم خانی زەند') ||
+    nameDesc.includes('جەنەراڵ') ||
+    nameDesc.includes('سەردار') ||
+    nameDesc.includes('qazi muhammad') ||
+    nameDesc.includes('saladin') ||
+    nameDesc.includes('sheikh mahmud') ||
+    nameDesc.includes('mustafa barzani') ||
+    nameDesc.includes('bedirxan') ||
+    nameDesc.includes('karim khan zand')
+  ) {
+    return 'leader';
+  }
+
+  return 'other_figure';
+}
+
+async function fetchCustomCollectionsFromFirestore(lang = 'ckb', env = {}) {
+  const normalizedLang = lang === 'en' ? 'en' : 'ckb';
+  const now = Date.now();
+  const cached = memoryCollectionsCache.get(normalizedLang);
+  if (cached && now - cached.fetchedAt < CATALOG_CACHE_TTL_MS) {
+    return cached.items;
+  }
+
+  const projectId = env.FIREBASE_PROJECT_ID || FIREBASE_PUBLIC_CONFIG.projectId;
+  const databaseId = env.FIREBASE_DATABASE_ID || FIREBASE_PUBLIC_CONFIG.firestoreDatabaseId;
+  const apiKey = env.FIREBASE_API_KEY || FIREBASE_PUBLIC_CONFIG.apiKey;
+  const appId = env.FIREBASE_APP_ID || FIREBASE_PUBLIC_CONFIG.appId;
+  const collectionName = normalizedLang === 'en' ? 'collections_en' : 'collections';
+
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents:runQuery?key=${encodeURIComponent(apiKey)}`;
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Firebase-GMPID': appId,
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: collectionName }],
+          select: {
+            fields: ['id', 'name', 'nameEn', 'isCustom'].map((fieldPath) => ({ fieldPath })),
+          },
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      return cached?.items || [];
+    }
+
+    const rows = await response.json();
+    const list = [];
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const docFields = row?.document?.fields;
+        if (!docFields) continue;
+        const id = decodeFirestoreValue(docFields.id);
+        const name = decodeFirestoreValue(docFields.name);
+        const nameEn = decodeFirestoreValue(docFields.nameEn);
+        if (typeof id === 'string' && id.trim() && typeof name === 'string' && name.trim()) {
+          list.push({
+            id: id.trim(),
+            name: normalizedLang === 'en' ? String(nameEn || name).trim() : String(name).trim(),
+          });
+        }
+      }
+    }
+    memoryCollectionsCache.set(normalizedLang, { items: list, fetchedAt: now });
+    return list;
+  } catch {
+    return cached?.items || [];
+  }
+}
+
+export async function getEncyclopediaCategories(options = {}) {
+  const { lang = 'ckb', env = {} } = options;
+  const normalizedLang = lang === 'en' ? 'en' : 'ckb';
+  const [catalog, cloudCollections] = await Promise.all([
+    getEncyclopediaCatalog(normalizedLang, env),
+    fetchCustomCollectionsFromFirestore(normalizedLang, env),
+  ]);
+
+  const baseCategoryMap = new Map();
+  UNIFIED_BOT_CATEGORIES.forEach((c) => {
+    baseCategoryMap.set(c.id, {
+      id: c.id,
+      icon: c.icon,
+      name: normalizedLang === 'en' ? c.nameEn : c.nameCkb,
+      count: 0,
+    });
+  });
+
+  const customIdsSet = new Set();
+  for (const col of cloudCollections) {
+    if (baseCategoryMap.has(col.id)) {
+      // Allow Firestore collection name overrides if customized
+      const existing = baseCategoryMap.get(col.id);
+      if (col.name) existing.name = col.name;
+    } else if (col.id.length <= 36) {
+      customIdsSet.add(col.id);
+      baseCategoryMap.set(col.id, {
+        id: col.id,
+        icon: '📁',
+        name: col.name,
+        count: 0,
+      });
+    }
+  }
+
+  for (const fact of catalog) {
+    const catId = resolveCategoryIdForFact(fact, customIdsSet);
+    const entry = baseCategoryMap.get(catId);
+    if (entry) entry.count += 1;
+  }
+
+  const allEntry = baseCategoryMap.get('all');
+  if (allEntry) allEntry.count = catalog.length;
+
+  return Array.from(baseCategoryMap.values()).filter((c) => c.count > 0);
+}
+
+export async function getTopicsByCategoryPage(categoryId, options = {}) {
+  const { lang = 'ckb', page = 0, pageSize = 8, env = {} } = options;
+  const normalizedLang = lang === 'en' ? 'en' : 'ckb';
+  const safePageSize = Math.max(4, Math.min(12, Number(pageSize) || 8));
+
+  const [catalog, categories] = await Promise.all([
+    getEncyclopediaCatalog(normalizedLang, env),
+    getEncyclopediaCategories({ lang: normalizedLang, env }),
+  ]);
+
+  const customIdsSet = new Set(
+    categories
+      .map((c) => c.id)
+      .filter((id) => !UNIFIED_BOT_CATEGORIES.some((u) => u.id === id))
+  );
+
+  const selectedCategory =
+    categories.find((c) => c.id === categoryId) ||
+    categories[0] || {
+      id: 'all',
+      icon: '🌟',
+      name: normalizedLang === 'en' ? 'All Topics' : 'هەموو بابەتەکان',
+      count: catalog.length,
+    };
+
+  const filtered =
+    selectedCategory.id === 'all'
+      ? catalog
+      : catalog.filter((fact) => resolveCategoryIdForFact(fact, customIdsSet) === selectedCategory.id);
+
+  const totalItems = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / safePageSize));
+  const safePage = Math.max(0, Math.min(totalPages - 1, Number(page) || 0));
+  const start = safePage * safePageSize;
+
+  return {
+    category: selectedCategory,
+    items: filtered.slice(start, start + safePageSize),
+    page: safePage,
+    totalPages,
+    totalItems,
+  };
 }

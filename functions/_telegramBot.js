@@ -2,9 +2,11 @@ import {
   buildTopicSummary,
   buildTopicWebsiteUrl,
   detectQueryLanguage,
+  getEncyclopediaCategories,
   getLatestTopics,
   getRandomTopic,
   getTopicById,
+  getTopicsByCategoryPage,
   searchEncyclopedia,
 } from './_encyclopediaSearch.js';
 
@@ -276,9 +278,16 @@ function buildTopicCaptionAndKeyboard(fact, lang, origin, extraMatches = []) {
 
   inlineKeyboard.push([
     {
+      text: isEn ? '📚 Topics List' : '📚 لیستی بابەتەکان',
+      callback_data: `cats:${lang}`,
+    },
+    {
       text: isEn ? '🎲 Random Topic' : '🎲 بابەتی هەڕەمەکی',
       callback_data: `random:${lang}`,
     },
+  ]);
+
+  inlineKeyboard.push([
     {
       text: isEn ? '🗺 Open Map' : '🗺 نەخشەی وێبسایت',
       url: isEn ? `${origin}/?view=map&lang=en` : `${origin}/?view=map`,
@@ -334,6 +343,12 @@ async function sendWelcomeMessage(botToken, chatId, lang, origin) {
   const inlineKeyboard = [
     [
       {
+        text: isEn ? '📚 Topics List (Categories)' : '📚 لیستی بابەتەکان',
+        callback_data: `cats:${lang}`,
+      },
+    ],
+    [
+      {
         text: isEn ? '🎲 Random Topic' : '🎲 بابەتی هەڕەمەکی',
         callback_data: `random:${lang}`,
       },
@@ -360,6 +375,142 @@ async function sendWelcomeMessage(botToken, chatId, lang, origin) {
     parse_mode: 'HTML',
     reply_markup: { inline_keyboard: inlineKeyboard },
   });
+}
+
+async function sendOrEditMessage(botToken, chatId, text, inlineKeyboard, editTarget) {
+  if (editTarget && editTarget.isTextMessage && editTarget.messageId) {
+    const edited = await callTelegramApi(botToken, 'editMessageText', {
+      chat_id: chatId,
+      message_id: editTarget.messageId,
+      text,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: inlineKeyboard },
+    });
+    if (edited?.ok || String(edited?.description || '').includes('message is not modified')) {
+      return edited;
+    }
+  }
+
+  return callTelegramApi(botToken, 'sendMessage', {
+    chat_id: chatId,
+    text,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: inlineKeyboard },
+  });
+}
+
+async function sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarget = null) {
+  const isEn = lang === 'en';
+  const categories = await getEncyclopediaCategories({ lang, env });
+
+  if (!categories.length) {
+    return sendWelcomeMessage(botToken, chatId, lang, origin);
+  }
+
+  const text = isEn
+    ? [
+        '📚 <b>Topics List & Categories</b>',
+        '',
+        'Choose a category below to browse all topics inside it:',
+      ].join('\n')
+    : [
+        '📚 <b>لیستی بابەتەکان بەپێی پۆلێن</b>',
+        '',
+        'پۆلێنێک هەڵبژێرە بۆ بینینی تەواوی بابەتەکانی ناوی:',
+      ].join('\n');
+
+  const buttons = categories.map((cat) => {
+    const safeCatId = String(cat.id || 'all').slice(0, 36);
+    const label = `${cat.icon || '📁'} ${cat.name} (${cat.count})`;
+    return [
+      {
+        text: label.length > 56 ? `${label.slice(0, 54)}…` : label,
+        callback_data: `cat:${lang}:${safeCatId}:0`,
+      },
+    ];
+  });
+
+  buttons.push([
+    {
+      text: isEn ? '🌐 Open Website' : '🌐 کردنەوەی وێبسایت',
+      url: isEn ? `${origin}/?view=menu&lang=en` : `${origin}/?view=menu`,
+    },
+    {
+      text: isEn ? 'کوردی ☀️' : '🇬🇧 English',
+      callback_data: `cats:${isEn ? 'ckb' : 'en'}`,
+    },
+  ]);
+
+  return sendOrEditMessage(botToken, chatId, text, buttons, editTarget);
+}
+
+async function sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origin, env, editTarget = null) {
+  const isEn = lang === 'en';
+  const result = await getTopicsByCategoryPage(catId, {
+    lang,
+    page,
+    pageSize: 8,
+    env,
+  });
+
+  const { category, items, totalPages, totalItems } = result;
+  const currentPage = result.page;
+
+  if (!items.length) {
+    return sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarget);
+  }
+
+  const lines = [
+    `${category.icon || '📂'} <b>${escapeTelegramHtml(category.name)}</b>`,
+    isEn
+      ? `Page <b>${currentPage + 1}</b> of <b>${totalPages}</b> · Total: <b>${totalItems}</b> topics`
+      : `لاپەڕە <b>${currentPage + 1}</b> لە <b>${totalPages}</b> · کۆی گشتی: <b>${totalItems}</b> بابەت`,
+    '',
+    isEn ? 'Tap any topic below to read its summary:' : 'هەر بابەتێک دابگریت پوختەکەیت بۆ دەهێنێتەوە:',
+  ];
+
+  const buttons = items.map((item) => {
+    const yearHint = item.year || item.century ? ` (${item.year || item.century})` : '';
+    const fullLabel = `📌 ${item.name}${yearHint}`;
+    const btnText = fullLabel.length > 52 ? `${item.name.slice(0, 48)}…` : fullLabel;
+    return [
+      {
+        text: btnText.startsWith('📌') ? btnText : `📌 ${btnText}`,
+        callback_data: `topic:${lang}:${item.id}`,
+      },
+    ];
+  });
+
+  const safeCatId = String(category.id || 'all').slice(0, 36);
+  const navRow = [];
+  if (currentPage > 0) {
+    navRow.push({
+      text: isEn ? '⬅️ Previous' : '⬅️ پێشوو',
+      callback_data: `cat:${lang}:${safeCatId}:${currentPage - 1}`,
+    });
+  }
+  if (currentPage < totalPages - 1) {
+    navRow.push({
+      text: isEn ? 'Next ➡️' : 'دواتر ➡️',
+      callback_data: `cat:${lang}:${safeCatId}:${currentPage + 1}`,
+    });
+  }
+  if (navRow.length > 0) {
+    buttons.push(navRow);
+  }
+
+  buttons.push([
+    {
+      text: isEn ? '🔙 Back to Categories' : '🔙 گەڕانەوە بۆ پۆلێنەکان',
+      callback_data: `cats:${lang}`,
+    },
+    {
+      text: isEn ? '🌐 Website' : '🌐 وێبسایت',
+      url: isEn ? `${origin}/?view=menu&lang=en` : `${origin}/?view=menu`,
+    },
+  ]);
+
+  return sendOrEditMessage(botToken, chatId, lines.join('\n'), buttons, editTarget);
 }
 
 async function handleQueryTextForChat(botToken, chatId, queryText, langHint, origin, env) {
@@ -471,7 +622,14 @@ async function handleLatestForChat(botToken, chatId, lang, origin, env) {
     buttons.push([{ text: `📌 ${label}`, callback_data: `topic:${lang}:${item.id}` }]);
   });
   buttons.push([
-    { text: isEn ? '🌐 Open Website' : '🌐 کردنەوەی وێبسایت', url: isEn ? `${origin}/?lang=en` : origin },
+    {
+      text: isEn ? '📚 Topics List' : '📚 لیستی بابەتەکان',
+      callback_data: `cats:${lang}`,
+    },
+    {
+      text: isEn ? '🌐 Open Website' : '🌐 کردنەوەی وێبسایت',
+      url: isEn ? `${origin}/?lang=en` : origin,
+    },
   ]);
 
   return callTelegramApi(botToken, 'sendMessage', {
@@ -585,6 +743,10 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
       const cq = update.callback_query;
       const cqId = cq.id;
       const chatId = cq.message?.chat?.id;
+      const editTarget = {
+        messageId: cq.message?.message_id,
+        isTextMessage: Boolean(cq.message?.text && !cq.message?.photo),
+      };
       const data = String(cq.data || '');
 
       await callTelegramApi(botToken, 'answerCallbackQuery', {
@@ -603,6 +765,14 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
         if (fact) {
           await sendTopicCardToChat(botToken, chatId, fact, lang, origin);
         }
+      } else if (action === 'cats') {
+        const lang = parts[1] === 'en' ? 'en' : 'ckb';
+        await sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarget);
+      } else if (action === 'cat') {
+        const lang = parts[1] === 'en' ? 'en' : 'ckb';
+        const catId = parts[2] || 'all';
+        const page = Number(parts[3]) || 0;
+        await sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origin, env, editTarget);
       } else if (action === 'random') {
         const lang = parts[1] === 'en' ? 'en' : 'ckb';
         const fact = await getRandomTopic({ lang, env });
@@ -668,8 +838,19 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
         return jsonResponse({ ok: true });
       }
 
+      if (text === '/list' || text.startsWith('/list@') || text === '/topics' || text === '/categories') {
+        await sendCategoriesMenu(botToken, chatId, 'ckb', origin, env);
+        return jsonResponse({ ok: true });
+      }
+
       if (text === '/latest' || text.startsWith('/latest@')) {
         await handleLatestForChat(botToken, chatId, 'ckb', origin, env);
+        return jsonResponse({ ok: true });
+      }
+
+      // Allow plain text phrases like "لیستی بابەتەکان" or "پۆلێنەکان" to open the Categories menu
+      if (text === 'لیستی بابەتەکان' || text === 'پۆلێنەکان' || text.toLowerCase() === 'topics list') {
+        await sendCategoriesMenu(botToken, chatId, text.toLowerCase() === 'topics list' ? 'en' : 'ckb', origin, env);
         return jsonResponse({ ok: true });
       }
 
@@ -745,6 +926,7 @@ export async function handleTelegramSetupRequest(request, env = {}) {
   const setCommandsRes = await callTelegramApi(botToken, 'setMyCommands', {
     commands: [
       { command: 'start', description: 'دەستپێک و ڕێنمایی / Start' },
+      { command: 'list', description: 'لیستی بابەتەکان بەپێی پۆلێن / Topics by category' },
       { command: 'random', description: 'بابەتێکی مێژوویی هەڕەمەکی / Random topic' },
       { command: 'latest', description: 'نوێترین بابەتەکان / Latest topics' },
       { command: 'en', description: 'English mode' },
