@@ -1859,11 +1859,16 @@ export async function handleTelegramStatusRequest(request, env = {}) {
 // Admin Broadcast Auth & Live New-Topic Broadcast to Telegram Users/Groups
 // ============================================================================
 
-const EPHEMERAL_FALLBACK_KEY_BYTES = (() => {
-  const arr = new Uint8Array(32);
-  crypto.getRandomValues(arr);
-  return arr;
-})();
+let lazyEphemeralFallbackKeyBytes = null;
+
+function getEphemeralFallbackKeyBytes() {
+  if (!lazyEphemeralFallbackKeyBytes) {
+    const arr = new Uint8Array(32);
+    crypto.getRandomValues(arr);
+    lazyEphemeralFallbackKeyBytes = arr;
+  }
+  return lazyEphemeralFallbackKeyBytes;
+}
 
 function toBase64Url(bytes) {
   let binary = '';
@@ -1917,7 +1922,9 @@ async function getBroadcastSigningKey(env = {}) {
   const secretSource = String(
     env.ADMIN_SESSION_SECRET || env.TELEGRAM_WEBHOOK_SECRET || env.TELEGRAM_BOT_TOKEN || ''
   ).trim();
-  const rawKey = secretSource ? textEncoder.encode(secretSource) : EPHEMERAL_FALLBACK_KEY_BYTES;
+  const rawKey = secretSource
+    ? textEncoder.encode(secretSource)
+    : getEphemeralFallbackKeyBytes();
   return crypto.subtle.importKey(
     'raw',
     rawKey,
