@@ -45,6 +45,7 @@ import {
   Trash2,
   Download,
   Shuffle,
+  Send,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -99,6 +100,7 @@ interface Props {
   onOpenSubmittedPhotos?: () => void;
   pendingSubmissionsCount?: number;
   onOpenEditFact?: (fact: FactItem) => void;
+  onSendToTelegram?: (fact: FactItem) => Promise<'sent' | 'unlock_required' | 'error'>;
   onOpenCollectionManager?: () => void;
   onOpenTheme?: () => void;
   onOpenHero?: () => void;
@@ -150,6 +152,7 @@ export const FactsList: React.FC<Props> = ({
   onOpenSubmittedPhotos,
   pendingSubmissionsCount,
   onOpenEditFact,
+  onSendToTelegram,
   onClose,
   onLogoutAdmin,
   onFactsLocationsFixed,
@@ -613,6 +616,33 @@ export const FactsList: React.FC<Props> = ({
       setTranslatedFeedback((prev) => ({ ...prev, [fact.id]: 'err' }));
     } finally {
       setTranslatingIds((prev) => {
+        const copy = { ...prev };
+        delete copy[fact.id];
+        return copy;
+      });
+    }
+  };
+
+  const [sendingTelegramIds, setSendingTelegramIds] = useState<Record<number, boolean>>({});
+  const [telegramFeedback, setTelegramFeedback] = useState<Record<number, 'ok' | 'err'>>({});
+
+  const handleSendCardToTelegram = async (fact: FactItem) => {
+    if (!onSendToTelegram || sendingTelegramIds[fact.id]) return;
+    setSendingTelegramIds((prev) => ({ ...prev, [fact.id]: true }));
+    setTelegramFeedback((prev) => {
+      const copy = { ...prev };
+      delete copy[fact.id];
+      return copy;
+    });
+    try {
+      const status = await onSendToTelegram(fact);
+      if (status === 'sent') {
+        setTelegramFeedback((prev) => ({ ...prev, [fact.id]: 'ok' }));
+      } else if (status === 'error') {
+        setTelegramFeedback((prev) => ({ ...prev, [fact.id]: 'err' }));
+      }
+    } finally {
+      setSendingTelegramIds((prev) => {
         const copy = { ...prev };
         delete copy[fact.id];
         return copy;
@@ -1462,6 +1492,8 @@ export const FactsList: React.FC<Props> = ({
                 (Array.isArray(fact.allyFactIds) && fact.allyFactIds.length > 0);
               const isTranslating = !!translatingIds[fact.id];
               const trFeedback = translatedFeedback[fact.id];
+              const isSendingTg = !!sendingTelegramIds[fact.id];
+              const tgFeedback = telegramFeedback[fact.id];
 
               return (
                 <div
@@ -1585,6 +1617,49 @@ export const FactsList: React.FC<Props> = ({
                       </button>
                     )}
 
+                    {isAdmin && onSendToTelegram && (
+                      <button
+                        type="button"
+                        onClick={() => handleSendCardToTelegram(fact)}
+                        disabled={isSendingTg}
+                        title={
+                          isEn
+                            ? 'Send this topic as a message to Telegram bot subscribers'
+                            : 'ناردنی ئەم بابەتە بۆ بەکارهێنەرانی بۆتی تێلیگرام'
+                        }
+                        className={`px-2 py-1 rounded-[3px] text-[10px] font-bold flex items-center gap-1 border transition-all cursor-pointer disabled:opacity-60 ${
+                          tgFeedback === 'ok'
+                            ? isDark
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                              : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                            : tgFeedback === 'err'
+                            ? isDark
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-400/40'
+                              : 'bg-rose-100 text-rose-800 border-rose-300'
+                            : isDark
+                            ? 'bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border-sky-400/40'
+                            : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300'
+                        }`}
+                      >
+                        {isSendingTg ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : tgFeedback === 'ok' ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Send className="w-3 h-3" />
+                        )}
+                        <span className="hidden sm:inline">
+                          {tgFeedback === 'ok'
+                            ? isEn
+                              ? 'Sent'
+                              : 'نێردرا'
+                            : isEn
+                            ? 'Telegram'
+                            : 'تێلیگرام'}
+                        </span>
+                      </button>
+                    )}
+
                     {isAdmin && onOpenEditFact && (
                       <button
                         onClick={() => onOpenEditFact(fact)}
@@ -1628,6 +1703,8 @@ export const FactsList: React.FC<Props> = ({
                 (Array.isArray(fact.allyFactIds) && fact.allyFactIds.length > 0);
               const isTranslating = !!translatingIds[fact.id];
               const trFeedback = translatedFeedback[fact.id];
+              const isSendingTg = !!sendingTelegramIds[fact.id];
+              const tgFeedback = telegramFeedback[fact.id];
 
               return (
                 <div
@@ -1753,6 +1830,52 @@ export const FactsList: React.FC<Props> = ({
                             <Languages className="w-3 h-3" />
                           )}
                           <span>{trFeedback === 'ok' ? 'EN ✓' : 'AI → EN'}</span>
+                        </button>
+                      )}
+
+                      {isAdmin && onSendToTelegram && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSendCardToTelegram(fact);
+                          }}
+                          disabled={isSendingTg}
+                          title={
+                            isEn
+                              ? 'Send this topic as a message to Telegram bot subscribers'
+                              : 'ناردنی ئەم بابەتە بۆ بەکارهێنەرانی بۆتی تێلیگرام'
+                          }
+                          className={`px-2 py-1 rounded-[3px] text-[10px] font-bold flex items-center gap-1 border transition-all cursor-pointer disabled:opacity-60 ${
+                            tgFeedback === 'ok'
+                              ? isDark
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                                : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : tgFeedback === 'err'
+                              ? isDark
+                                ? 'bg-rose-500/20 text-rose-300 border-rose-400/40'
+                                : 'bg-rose-100 text-rose-800 border-rose-300'
+                              : isDark
+                              ? 'bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border-sky-400/40'
+                              : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300'
+                          }`}
+                        >
+                          {isSendingTg ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : tgFeedback === 'ok' ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )}
+                          <span>
+                            {tgFeedback === 'ok'
+                              ? isEn
+                                ? 'Sent'
+                                : 'نێردرا'
+                              : isEn
+                              ? 'Bot'
+                              : 'بۆت'}
+                          </span>
                         </button>
                       )}
 

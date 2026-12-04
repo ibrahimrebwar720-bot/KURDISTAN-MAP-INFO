@@ -13,6 +13,7 @@ import {
   Plus,
   Images,
   Globe,
+  Send,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -35,6 +36,7 @@ interface Props {
   onLogoutAdmin?: () => void;
   onOpenAddFact?: (mode?: 'photo_only' | 'standard') => void;
   onOpenSubmittedPhotos?: () => void;
+  onOpenBroadcastDirectory?: () => void;
   pendingSubmissionsCount?: number;
   factsCount: number;
   onOpenHero?: () => void;
@@ -53,6 +55,7 @@ export const AppSettingsModal: React.FC<Props> = ({
   onLogoutAdmin,
   onOpenAddFact,
   onOpenSubmittedPhotos,
+  onOpenBroadcastDirectory,
   pendingSubmissionsCount,
   factsCount,
   onOpenHero,
@@ -389,6 +392,29 @@ export const AppSettingsModal: React.FC<Props> = ({
                 <span>{isEn ? 'New Entry' : 'بابەتی نوێ'}</span>
               </button>
             </div>
+          )}
+
+          {isAdmin && onOpenBroadcastDirectory && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenBroadcastDirectory();
+              }}
+              className="w-full mb-2 py-2 px-3 rounded-xl text-xs font-bold bg-sky-500/15 hover:bg-sky-500/25 text-sky-800 dark:text-sky-300 border border-sky-600/35 dark:border-sky-400/40 flex items-center justify-between transition-all cursor-pointer shadow-xs active:scale-98"
+            >
+              <div className="flex items-center gap-2">
+                <Send className="w-4 h-4 text-sky-700 dark:text-sky-400" />
+                <span>
+                  {isEn
+                    ? 'Send Saved Topics to Telegram Bot'
+                    : 'ناردنی بابەتە تۆمارکراوەکان بۆ تێلیگرام'}
+                </span>
+              </div>
+              <span className="text-[10px] text-sky-700 dark:text-sky-300 font-bold">
+                {isEn ? 'Browse' : 'هەڵبژاردن'}
+              </span>
+            </button>
           )}
 
           <button

@@ -82,7 +82,8 @@ export async function authenticateBroadcastAdmin(
 export async function broadcastNewTopicToTelegram(
   factId: number,
   lang: AppLanguage = 'ckb',
-  force = false
+  force = false,
+  broadcastKind: 'new' | 'existing' = 'new'
 ): Promise<BroadcastTopicResult> {
   const token = getInMemoryBroadcastToken();
   if (!token) {
@@ -97,7 +98,7 @@ export async function broadcastNewTopicToTelegram(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ factId, lang, force }),
+    body: JSON.stringify({ factId, lang, force, broadcastKind }),
   });
 
   const data = (await res.json().catch(() => ({}))) as Partial<BroadcastTopicResult> & { error?: string };

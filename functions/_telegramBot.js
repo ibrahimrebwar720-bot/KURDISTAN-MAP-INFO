@@ -2109,7 +2109,13 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
 
 const FREE_CELEBRATION_EFFECT_ID = '5159385139981059251'; // 🎉 confetti (free in private chats)
 
-function buildNewTopicBroadcastPayload(fact, lang, origin, recipient) {
+function buildNewTopicBroadcastPayload(
+  fact,
+  lang,
+  origin,
+  recipient,
+  broadcastKind = 'new'
+) {
   const isEn = lang === 'en';
   const directUrl = buildTopicWebsiteUrl(origin, fact.id, lang);
   const metaLine = buildRichMetaLine(fact);
@@ -2117,9 +2123,14 @@ function buildNewTopicBroadcastPayload(fact, lang, origin, recipient) {
   const maxSummaryLen = hasValidImageUrl ? 340 : 640;
   const { summary } = buildTopicSummary(fact, lang, maxSummaryLen);
 
-  const badge = isEn
-    ? '🆕 <b>New Historical Topic Published!</b>'
-    : '🆕 <b>بابەتێکی مێژوویی نوێ زیادکرا!</b>';
+  const badge =
+    broadcastKind === 'existing'
+      ? isEn
+        ? '📌 <b>Featured Historical Topic</b>'
+        : '📌 <b>بابەتێکی مێژوویی هەڵبژێردراو</b>'
+      : isEn
+      ? '🆕 <b>New Historical Topic Published!</b>'
+      : '🆕 <b>بابەتێکی مێژوویی نوێ زیادکرا!</b>';
 
   let descLine = '';
   if (fact.desc && fact.desc !== summary) {
@@ -2253,6 +2264,7 @@ export async function handleTelegramBroadcastTopicRequest(request, env = {}) {
   const primaryLang = body?.lang === 'en' ? 'en' : 'ckb';
   const secondaryLang = primaryLang === 'en' ? 'ckb' : 'en';
   const force = Boolean(body?.force);
+  const broadcastKind = body?.broadcastKind === 'existing' ? 'existing' : 'new';
 
   const store = getTelegramStoreFromEnv(env);
   if (!store?.getBroadcastRecipients) {
@@ -2278,15 +2290,28 @@ export async function handleTelegramBroadcastTopicRequest(request, env = {}) {
     }
   }
 
-  // Verify the topic directly against Firestore (never broadcast unverified client text)
-  const [primaryFact, secondaryFact] = await Promise.all([
+  // Look up directly in Firestore first, then fall back to the full catalog (covers static/existing entries)
+  let [primaryFact, secondaryFact] = await Promise.all([
     fetchFirestoreFactById(factId, primaryLang, env),
     fetchFirestoreFactById(factId, secondaryLang, env),
   ]);
 
+  if (!primaryFact || !secondaryFact) {
+    const [fallbackPrimary, fallbackSecondary] = await Promise.all([
+      primaryFact
+        ? Promise.resolve(primaryFact)
+        : getTopicById(factId, { lang: primaryLang, env }).catch(() => null),
+      secondaryFact
+        ? Promise.resolve(secondaryFact)
+        : getTopicById(factId, { lang: secondaryLang, env }).catch(() => null),
+    ]);
+    primaryFact = primaryFact || fallbackPrimary;
+    secondaryFact = secondaryFact || fallbackSecondary;
+  }
+
   if (!primaryFact && !secondaryFact) {
     return jsonResponse(
-      { ok: false, error: `Topic ${factId} was not found in Firestore.` },
+      { ok: false, error: `Topic ${factId} was not found in the archive.` },
       404
     );
   }
@@ -2339,7 +2364,13 @@ export async function handleTelegramBroadcastTopicRequest(request, env = {}) {
           chosenLang = secondaryLang;
         }
 
-        const built = buildNewTopicBroadcastPayload(chosenFact, chosenLang, origin, recipient);
+        const built = buildNewTopicBroadcastPayload(
+          chosenFact,
+          chosenLang,
+          origin,
+          recipient,
+          broadcastKind
+        );
         let res = await callTelegramApi(botToken, built.method, built.payload);
 
         // If photo URL failed to fetch by Telegram, gracefully fall back to text RichMessage

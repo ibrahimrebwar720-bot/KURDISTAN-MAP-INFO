@@ -14,6 +14,8 @@ interface Props {
   factId: number | null;
   factName: string;
   factLang: 'ckb' | 'en';
+  force?: boolean;
+  broadcastKind?: 'new' | 'existing';
   onClose: () => void;
   onBroadcastSuccess: (result: BroadcastTopicResult) => void;
 }
@@ -23,6 +25,8 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
   factId,
   factName,
   factLang,
+  force = false,
+  broadcastKind = 'new',
   onClose,
   onBroadcastSuccess,
 }) => {
@@ -83,7 +87,12 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
     setError(null);
     try {
       await authenticateBroadcastAdmin(trimmed, isClaimMode ? 'claim' : 'login');
-      const result = await broadcastNewTopicToTelegram(factId, factLang);
+      const result = await broadcastNewTopicToTelegram(
+        factId,
+        factLang,
+        force,
+        broadcastKind
+      );
       setSuccessInfo(
         isEn
           ? `Sent to ${result.sentUsers} user(s) and ${result.sentGroups} group(s).`
@@ -155,6 +164,10 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
                 ? isEn
                   ? 'Set Telegram Broadcast Passcode'
                   : 'دانانی کۆدی ناردن بۆ بۆتی تێلیگرام'
+                : broadcastKind === 'existing'
+                ? isEn
+                  ? 'Unlock & Send Topic to Telegram Bot'
+                  : 'ناردنی بابەت بۆ بۆتی تێلیگرام'
                 : isEn
                 ? 'Unlock & Send to Telegram Users'
                 : 'ناردنی بابەتە نوێکە بۆ بۆتی تێلیگرام'}
@@ -162,8 +175,8 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
             <p className={`text-xs mt-1 leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
               {isClaimMode
                 ? isEn
-                  ? `First-time setup: set a server passcode so "${factName}" and future new topics broadcast directly to Telegram users.`
-                  : `تەنها یەک جار کۆدێکی نهێنی بۆ سێرڤەر دیاری بکە تا «${factName}» و هەموو بابەتە نوێکانی داهاتوو ڕاستەوخۆ بۆ بەکارهێنەران بڕۆن.`
+                  ? `First-time setup: set a server passcode so "${factName}" and future topics broadcast directly to Telegram users.`
+                  : `تەنها یەک جار کۆدێکی نهێنی بۆ سێرڤەر دیاری بکە تا «${factName}» و بابەتە هەڵبژێردراوەکان ڕاستەوخۆ بۆ بەکارهێنەران بڕۆن.`
                 : isEn
                 ? `Enter your server broadcast passcode once for this session to send "${factName}" to Telegram users.`
                 : `کۆدی سێرڤەری بۆت بنووسە بۆ ناردنی «${factName}» بە شێوەی ڕاستەوخۆ بۆ بەکارهێنەرانی تێلیگرام.`}

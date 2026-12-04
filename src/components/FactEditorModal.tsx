@@ -96,7 +96,11 @@ interface Props {
       deferBroadcast?: boolean;
     }
   ) => void;
-  onBroadcastNewTopic?: (fact: FactItem, lang: 'ckb' | 'en') => void;
+  onBroadcastNewTopic?: (
+    fact: FactItem,
+    lang: 'ckb' | 'en',
+    options?: { force?: boolean; broadcastKind?: 'new' | 'existing' }
+  ) => void;
   onDelete?: (factId: number, options?: { deleteFromEnglish?: boolean }) => void;
   onStartPickLocation: () => void;
   pickedCoords?: { lat: number; lng: number } | null;
@@ -620,6 +624,7 @@ export const FactEditorModal: React.FC<Props> = ({
       setConfirmDelete(false);
       setAiError(null);
       setDispersionNotice(null);
+      setNotifyTelegram(!factToEdit);
     } else {
       setName('');
       setDesc('');
@@ -1387,7 +1392,7 @@ export const FactEditorModal: React.FC<Props> = ({
     if (!item) return;
     onSave(item, {
       isEdit: Boolean(factToEdit),
-      notifyTelegram: !factToEdit && notifyTelegram,
+      notifyTelegram,
     });
     onClose();
   };
@@ -1397,22 +1402,27 @@ export const FactEditorModal: React.FC<Props> = ({
     if (!item || isSavingAndTranslating) return;
     setIsSavingAndTranslating(true);
     setAiError(null);
-    const shouldBroadcast = !factToEdit && notifyTelegram;
+    const shouldBroadcast = notifyTelegram;
+    const isEditFlow = Boolean(factToEdit);
+    const broadcastOpts = {
+      force: isEditFlow,
+      broadcastKind: (isEditFlow ? 'existing' : 'new') as 'new' | 'existing',
+    };
     try {
       onSave(item, {
-        isEdit: Boolean(factToEdit),
+        isEdit: isEditFlow,
         skipCrossLangPrompt: true,
         notifyTelegram: shouldBroadcast,
         deferBroadcast: shouldBroadcast,
       });
       await translateFactToEnglishDetailed(item);
       if (shouldBroadcast && onBroadcastNewTopic) {
-        onBroadcastNewTopic(item, language);
+        onBroadcastNewTopic(item, language, broadcastOpts);
       }
       onClose();
     } catch (err) {
       if (shouldBroadcast && onBroadcastNewTopic) {
-        onBroadcastNewTopic(item, language);
+        onBroadcastNewTopic(item, language, broadcastOpts);
       }
       setAiError(formatTranslationError(err, language));
     } finally {
@@ -3760,35 +3770,57 @@ export const FactEditorModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Auto-Broadcast New Topic to Telegram Users Toggle */}
-          {!factToEdit && (
-            <label
-              className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
-                notifyTelegram
-                  ? isDark
-                    ? 'bg-sky-500/12 border-sky-400/40 text-sky-100'
-                    : 'bg-sky-50 border-sky-300 text-sky-950'
-                  : isDark
-                  ? 'bg-white/[0.03] border-white/10 text-slate-300'
-                  : 'bg-slate-50 border-slate-200 text-slate-700'
-              }`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Send className={`w-4 h-4 shrink-0 ${notifyTelegram ? 'text-sky-400' : 'text-slate-400'}`} />
-                <span className="font-bold">
-                  {isEn
-                    ? 'Automatically send this new topic as a message to Telegram bot users'
-                    : 'ناردنی ڕاستەوخۆ وەک نامە بۆ بەکارهێنەرانی بۆتی تێلیگرام'}
-                </span>
-              </div>
+          {/* Broadcast Topic to Telegram Bot Users (Auto-enabled for new topics, opt-in or instant send when editing) */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs transition-colors ${
+              notifyTelegram
+                ? isDark
+                  ? 'bg-sky-500/12 border-sky-400/40 text-sky-100'
+                  : 'bg-sky-50 border-sky-300 text-sky-950'
+                : isDark
+                ? 'bg-white/[0.03] border-white/10 text-slate-300'
+                : 'bg-slate-50 border-slate-200 text-slate-700'
+            }`}
+          >
+            <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
               <input
                 type="checkbox"
                 checked={notifyTelegram}
                 onChange={(e) => setNotifyTelegram(e.target.checked)}
                 className="w-4 h-4 accent-sky-500 cursor-pointer shrink-0"
               />
+              <Send className={`w-4 h-4 shrink-0 ${notifyTelegram ? 'text-sky-400' : 'text-slate-400'}`} />
+              <span className="font-bold">
+                {factToEdit
+                  ? isEn
+                    ? 'Send this saved topic to Telegram bot users after saving'
+                    : 'ناردنی ئەم بابەتە بۆ بۆتی تێلیگرام دوای پاشەکەوتکردن'
+                  : isEn
+                  ? 'Automatically send this new topic as a message to Telegram bot users'
+                  : 'ناردنی ڕاستەوخۆ وەک نامە بۆ بەکارهێنەرانی بۆتی تێلیگرام'}
+              </span>
             </label>
-          )}
+
+            {factToEdit && onBroadcastNewTopic && (
+              <button
+                type="button"
+                onClick={() =>
+                  onBroadcastNewTopic(factToEdit, language, {
+                    force: true,
+                    broadcastKind: 'existing',
+                  })
+                }
+                className={`px-2.5 py-1.5 rounded-lg border font-bold text-[11px] flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors ${
+                  isDark
+                    ? 'bg-sky-500/20 hover:bg-sky-500/35 border-sky-400/50 text-sky-200'
+                    : 'bg-sky-600 hover:bg-sky-500 border-sky-600 text-white'
+                }`}
+              >
+                <Send className="w-3 h-3" />
+                <span>{isEn ? 'Send Now' : 'ناردن ئێستا'}</span>
+              </button>
+            )}
+          </div>
 
           {/* Action Buttons Bar */}
           <div className={`flex flex-wrap items-center justify-between gap-3 pt-3 border-t shrink-0 ${

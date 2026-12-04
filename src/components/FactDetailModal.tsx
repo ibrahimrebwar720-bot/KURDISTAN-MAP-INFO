@@ -27,6 +27,7 @@ import {
   Sparkles,
   AlertCircle,
   Trash2,
+  Send,
 } from 'lucide-react';
 import { fetchWikipediaFactInfo, WikipediaResult } from '../services/wikipediaService';
 import { getLinkedFacts, compareFactsChronologically } from '../utils/factRelations';
@@ -51,6 +52,7 @@ interface Props {
   isAdmin?: boolean;
   translatedFactIds?: Set<number>;
   onEditFact?: (fact: FactItem) => void;
+  onSendToTelegram?: (fact: FactItem) => Promise<'sent' | 'unlock_required' | 'error'>;
   onSaveNotes?: (factId: number, notes: string) => void;
   totalFactsCount?: number;
   allFacts?: FactItem[];
@@ -72,6 +74,7 @@ export const FactDetailModal: React.FC<Props> = ({
   isAdmin = false,
   translatedFactIds,
   onEditFact,
+  onSendToTelegram,
   onSaveNotes,
   allFacts = [],
   onSelectFact,
@@ -103,6 +106,15 @@ export const FactDetailModal: React.FC<Props> = ({
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  // Admin Telegram Broadcast state
+  const [isSendingTelegram, setIsSendingTelegram] = useState(false);
+  const [telegramSendState, setTelegramSendState] = useState<'idle' | 'sent' | 'error'>('idle');
+
+  useEffect(() => {
+    setIsSendingTelegram(false);
+    setTelegramSendState('idle');
+  }, [fact?.id]);
 
   // Multi-image gallery state (up to 10 images)
   const [activeImageIndex, setActiveImageIndex] = useState(0);
@@ -401,6 +413,63 @@ export const FactDetailModal: React.FC<Props> = ({
                     : isEn
                     ? 'Re-translate (AI)'
                     : 'وەرگێڕان بۆ EN (AI)'}
+                </span>
+              </button>
+            )}
+
+            {isAdmin && onSendToTelegram && (
+              <button
+                type="button"
+                disabled={isSendingTelegram}
+                onClick={async () => {
+                  if (isSendingTelegram) return;
+                  setIsSendingTelegram(true);
+                  setTelegramSendState('idle');
+                  try {
+                    const status = await onSendToTelegram(fact);
+                    if (status === 'sent') {
+                      setTelegramSendState('sent');
+                    } else if (status === 'error') {
+                      setTelegramSendState('error');
+                    }
+                  } finally {
+                    setIsSendingTelegram(false);
+                  }
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border disabled:opacity-60 ${
+                  telegramSendState === 'sent'
+                    ? isDark
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/45'
+                      : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                    : isDark
+                    ? 'bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border-sky-400/40'
+                    : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-300'
+                }`}
+                title={
+                  isEn
+                    ? 'Send this topic as a message to Telegram bot subscribers'
+                    : 'ناردنی ئەم بابەتە بۆ بەکارهێنەرانی بۆتی تێلیگرام'
+                }
+              >
+                {isSendingTelegram ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : telegramSendState === 'sent' ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Send className={`w-3.5 h-3.5 ${isDark ? 'text-sky-400' : 'text-sky-700'}`} />
+                )}
+                <span>
+                  {isSendingTelegram
+                    ? isEn
+                      ? 'Sending...'
+                      : 'دەنێردرێت...'
+                    : telegramSendState === 'sent'
+                    ? isEn
+                      ? 'Sent ✓'
+                      : 'نێردرا ✓'
+                    : isEn
+                    ? 'Send to Bot'
+                    : 'ناردن بۆ بۆت'}
                 </span>
               </button>
             )}

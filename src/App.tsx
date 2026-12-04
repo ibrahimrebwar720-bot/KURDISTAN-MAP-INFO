@@ -138,6 +138,8 @@ export default function App() {
     factId: number;
     factName: string;
     factLang: AppLanguage;
+    force?: boolean;
+    broadcastKind?: 'new' | 'existing';
   } | null>(null);
   const syncToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTopicSwitchRef = useRef<{ id: number; name?: string } | null>(null);
@@ -697,23 +699,37 @@ export default function App() {
   };
 
   const triggerTelegramBroadcast = useCallback(
-    async (fact: FactItem, factLang: AppLanguage) => {
+    async (
+      fact: FactItem,
+      factLang: AppLanguage,
+      options?: { force?: boolean; broadcastKind?: 'new' | 'existing' }
+    ): Promise<'sent' | 'unlock_required' | 'error'> => {
       const pendingSave = pendingCloudSavesRef.current.get(fact.id);
       if (pendingSave) {
         await pendingSave.catch(() => {});
       }
+
+      const force = Boolean(options?.force);
+      const broadcastKind: 'new' | 'existing' = options?.broadcastKind || 'new';
 
       if (!getInMemoryBroadcastToken()) {
         setBroadcastUnlockTarget({
           factId: fact.id,
           factName: fact.name,
           factLang,
+          force,
+          broadcastKind,
         });
-        return;
+        return 'unlock_required';
       }
 
       try {
-        const res = await broadcastNewTopicToTelegram(fact.id, factLang);
+        const res = await broadcastNewTopicToTelegram(
+          fact.id,
+          factLang,
+          force,
+          broadcastKind
+        );
         if (!res.alreadyBroadcasted) {
           showSyncToast(
             factLang === 'en'
@@ -721,6 +737,7 @@ export default function App() {
               : `📢 بابەتی «${fact.name}» ڕاستەوخۆ بۆ ${res.sentUsers} بەکارهێنەر و ${res.sentGroups} گرووپ نێردرا ✓`
           );
         }
+        return 'sent';
       } catch (err) {
         const status = (err as Error & { status?: number })?.status;
         if (status === 401) {
@@ -728,14 +745,18 @@ export default function App() {
             factId: fact.id,
             factName: fact.name,
             factLang,
+            force,
+            broadcastKind,
           });
+          return 'unlock_required';
         } else {
           console.warn('Telegram broadcast error:', err);
           showSyncToast(
             factLang === 'en'
-              ? 'Topic saved, but Telegram notification could not be sent.'
-              : 'بابەتەکە پاشەکەوت کرا، بەڵام ناردنی ئاگادارکردنەوەی تێلیگرام سەرکەوتوو نەبوو.'
+              ? 'Could not send Telegram notification.'
+              : 'ناردنی نامەکە بۆ بۆتی تێلیگرام سەرکەوتوو نەبوو.'
           );
+          return 'error';
         }
       }
     },
@@ -765,14 +786,19 @@ export default function App() {
     setPickedCoords(null);
 
     const isEditFlow = options?.isEdit ?? exists;
-    const shouldBroadcastImmediately =
-      isAdmin && !isEditFlow && options?.notifyTelegram !== false && !options?.deferBroadcast;
+    const shouldBroadcastOnSave =
+      isAdmin &&
+      !options?.deferBroadcast &&
+      (isEditFlow ? options?.notifyTelegram === true : options?.notifyTelegram !== false);
 
     // Persist text/topic data to Firestore cloud (URLs only, zero binary uploads)
     const cloudSavePromise = saveFactToCloud(savedFact, language)
-      .then(() => {
-        if (shouldBroadcastImmediately) {
-          return triggerTelegramBroadcast(savedFact, language);
+      .then(async () => {
+        if (shouldBroadcastOnSave) {
+          await triggerTelegramBroadcast(savedFact, language, {
+            force: isEditFlow,
+            broadcastKind: isEditFlow ? 'existing' : 'new',
+          });
         }
       })
       .catch((err) => {
@@ -1203,6 +1229,15 @@ export default function App() {
               onOpenSubmittedPhotos={() => setIsSubmittedPhotosOpen(true)}
               pendingSubmissionsCount={pendingSubmissionsCount}
               onOpenEditFact={handleOpenEditFact}
+              onSendToTelegram={
+                isAdmin
+                  ? (fact: FactItem) =>
+                      triggerTelegramBroadcast(fact, language, {
+                        force: true,
+                        broadcastKind: 'existing',
+                      })
+                  : undefined
+              }
               onOpenCollectionManager={() => setIsCollectionManagerOpen(true)}
               onOpenTheme={() => setIsThemeModalOpen(true)}
               onOpenHero={handleReturnToHero}
@@ -1281,6 +1316,15 @@ export default function App() {
             handleCloseDetail();
             handleOpenEditFact(fact);
           }}
+          onSendToTelegram={
+            isAdmin
+              ? (fact: FactItem) =>
+                  triggerTelegramBroadcast(fact, language, {
+                    force: true,
+                    broadcastKind: 'existing',
+                  })
+              : undefined
+          }
           onSaveNotes={handleSaveNotes}
           totalFactsCount={facts.length}
           allFacts={facts}
@@ -1323,9 +1367,13 @@ export default function App() {
           collections={collections}
           allFacts={facts}
           onSave={handleSaveFact}
-          onBroadcastNewTopic={(fact: FactItem, lang: AppLanguage) => {
+          onBroadcastNewTopic={(
+            fact: FactItem,
+            lang: AppLanguage,
+            broadcastOpts?: { force?: boolean; broadcastKind?: 'new' | 'existing' }
+          ) => {
             if (isAdmin) {
-              triggerTelegramBroadcast(fact, lang);
+              triggerTelegramBroadcast(fact, lang, broadcastOpts);
             }
           }}
           onDelete={handleDeleteFact}
@@ -1381,6 +1429,11 @@ export default function App() {
           onOpenSubmittedPhotos={() => {
             setIsSettingsOpen(false);
             setIsSubmittedPhotosOpen(true);
+          }}
+          onOpenBroadcastDirectory={() => {
+            setIsSettingsOpen(false);
+            setIsHeroOpen(false);
+            setIsMenuOpen(true);
           }}
           pendingSubmissionsCount={pendingSubmissionsCount}
           factsCount={facts.length}
@@ -1443,12 +1496,14 @@ export default function App() {
           factId={broadcastUnlockTarget.factId}
           factName={broadcastUnlockTarget.factName}
           factLang={broadcastUnlockTarget.factLang}
+          force={broadcastUnlockTarget.force}
+          broadcastKind={broadcastUnlockTarget.broadcastKind}
           onClose={() => setBroadcastUnlockTarget(null)}
           onBroadcastSuccess={(res: BroadcastTopicResult) => {
             showSyncToast(
               language === 'en'
                 ? `📢 Broadcast sent to ${res.sentUsers} user(s) & ${res.sentGroups} group(s) on Telegram ✓`
-                : `📢 بابەتە نوێکە ڕاستەوخۆ بۆ ${res.sentUsers} بەکارهێنەر و ${res.sentGroups} گرووپ نێردرا ✓`
+                : `📢 بابەتەکە ڕاستەوخۆ بۆ ${res.sentUsers} بەکارهێنەر و ${res.sentGroups} گرووپ نێردرا ✓`
             );
           }}
         />
