@@ -10,6 +10,8 @@ import {
   handleTelegramWebhookRequest,
   handleTelegramSetupRequest,
   handleTelegramStatusRequest,
+  handleTelegramBroadcastAuthRequest,
+  handleTelegramBroadcastTopicRequest,
 } from './functions/_telegramBot.js';
 import { createMemoryTelegramStore } from './functions/_telegramD1Store.js';
 
@@ -363,6 +365,9 @@ async function startServer() {
   app.post('/api/telegram/webhook', adaptWebHandler(handleTelegramWebhookRequest, telegramEnv));
   app.post('/api/telegram/setup', adaptWebHandler(handleTelegramSetupRequest, telegramEnv));
   app.get('/api/telegram/status', adaptWebHandler(handleTelegramStatusRequest, telegramEnv));
+  app.get('/api/telegram/broadcast-auth', adaptWebHandler(handleTelegramBroadcastAuthRequest, telegramEnv));
+  app.post('/api/telegram/broadcast-auth', adaptWebHandler(handleTelegramBroadcastAuthRequest, telegramEnv));
+  app.post('/api/telegram/broadcast-topic', adaptWebHandler(handleTelegramBroadcastTopicRequest, telegramEnv));
 
   app.post('/api/translate-fact', async (req: Request, res: Response) => {
     try {

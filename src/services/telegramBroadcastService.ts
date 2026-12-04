@@ -1,0 +1,122 @@
+import type { AppLanguage } from '../context/LanguageContext';
+
+export interface BroadcastAuthStatus {
+  ok: boolean;
+  mode: 'env' | 'claimed' | 'unclaimed';
+  botConfigured: boolean;
+  storeConfigured: boolean;
+}
+
+export interface BroadcastTopicResult {
+  ok: boolean;
+  factId: number;
+  alreadyBroadcasted?: boolean;
+  sentUsers: number;
+  sentGroups: number;
+  totalSent: number;
+  failed?: number;
+  error?: string;
+}
+
+// Held strictly in JS/React memory (never persisted in localStorage/sessionStorage)
+let inMemoryBroadcastToken: string | null = null;
+
+export function getInMemoryBroadcastToken(): string | null {
+  return inMemoryBroadcastToken;
+}
+
+export function setInMemoryBroadcastToken(token: string | null): void {
+  inMemoryBroadcastToken = token && token.trim() ? token.trim() : null;
+}
+
+export function clearInMemoryBroadcastToken(): void {
+  inMemoryBroadcastToken = null;
+}
+
+export async function fetchBroadcastAuthStatus(): Promise<BroadcastAuthStatus> {
+  const res = await fetch('/api/telegram/broadcast-auth', {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<BroadcastAuthStatus>;
+  if (!res.ok) {
+    throw new Error((data as { error?: string })?.error || 'Failed to check Telegram broadcast auth status.');
+  }
+  return {
+    ok: Boolean(data.ok),
+    mode: data.mode === 'env' || data.mode === 'claimed' ? data.mode : 'unclaimed',
+    botConfigured: Boolean(data.botConfigured),
+    storeConfigured: Boolean(data.storeConfigured),
+  };
+}
+
+export async function authenticateBroadcastAdmin(
+  passcode: string,
+  action: 'login' | 'claim' = 'login'
+): Promise<{ token: string; mode: 'env' | 'claimed' }> {
+  const res = await fetch('/api/telegram/broadcast-auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passcode: passcode.trim(), action }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    token?: string;
+    mode?: 'env' | 'claimed';
+    code?: string;
+    error?: string;
+  };
+  if (!res.ok || !data?.ok || !data?.token) {
+    const err = new Error(data?.error || 'Authentication failed.') as Error & { code?: string; status?: number };
+    err.code = data?.code;
+    err.status = res.status;
+    throw err;
+  }
+  setInMemoryBroadcastToken(data.token);
+  return {
+    token: data.token,
+    mode: data.mode === 'env' ? 'env' : 'claimed',
+  };
+}
+
+export async function broadcastNewTopicToTelegram(
+  factId: number,
+  lang: AppLanguage = 'ckb',
+  force = false
+): Promise<BroadcastTopicResult> {
+  const token = getInMemoryBroadcastToken();
+  if (!token) {
+    const err = new Error('Admin broadcast session not unlocked.') as Error & { status?: number };
+    err.status = 401;
+    throw err;
+  }
+
+  const res = await fetch('/api/telegram/broadcast-topic', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ factId, lang, force }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Partial<BroadcastTopicResult> & { error?: string };
+  if (res.status === 401) {
+    clearInMemoryBroadcastToken();
+  }
+  if (!res.ok || !data?.ok) {
+    const err = new Error(data?.error || 'Failed to broadcast topic to Telegram.') as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+
+  return {
+    ok: true,
+    factId: Number(data.factId ?? factId),
+    alreadyBroadcasted: Boolean(data.alreadyBroadcasted),
+    sentUsers: Number(data.sentUsers || 0),
+    sentGroups: Number(data.sentGroups || 0),
+    totalSent: Number(data.totalSent || 0),
+    failed: Number(data.failed || 0),
+  };
+}

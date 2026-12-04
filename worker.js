@@ -8,6 +8,8 @@ import {
   handleTelegramWebhookRequest,
   handleTelegramSetupRequest,
   handleTelegramStatusRequest,
+  handleTelegramBroadcastAuthRequest,
+  handleTelegramBroadcastTopicRequest,
 } from './functions/_telegramBot.js';
 
 export default {
@@ -50,6 +52,17 @@ export default {
 
     if (url.pathname === '/api/telegram/status' && request.method === 'GET') {
       return handleTelegramStatusRequest(request, env);
+    }
+
+    if (
+      url.pathname === '/api/telegram/broadcast-auth' &&
+      (request.method === 'GET' || request.method === 'POST')
+    ) {
+      return handleTelegramBroadcastAuthRequest(request, env);
+    }
+
+    if (url.pathname === '/api/telegram/broadcast-topic' && request.method === 'POST') {
+      return handleTelegramBroadcastTopicRequest(request, env);
     }
 
     if (url.pathname.startsWith('/api/')) {

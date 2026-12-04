@@ -25,3 +25,20 @@ CREATE TABLE IF NOT EXISTS telegram_chats (
   last_seen_at TEXT NOT NULL,
   updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS telegram_broadcasted_topics (
+  fact_id INTEGER PRIMARY KEY,
+  lang TEXT NOT NULL,
+  broadcasted_at TEXT NOT NULL,
+  sent_users INTEGER DEFAULT 0,
+  sent_groups INTEGER DEFAULT 0,
+  failed_count INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS telegram_admin_auth (
+  id TEXT PRIMARY KEY,
+  passcode_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  claimed_at TEXT NOT NULL
+);
+

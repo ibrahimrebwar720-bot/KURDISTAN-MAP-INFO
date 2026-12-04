@@ -6,6 +6,7 @@ import {
   History,
   ArrowRight,
   ArrowLeft,
+  ArrowUpRight,
   Sun,
   Moon,
 } from 'lucide-react';
@@ -345,9 +346,78 @@ export const HeroSection: React.FC<Props> = ({
             </div>
           </div>
         </div>
+
+        {/* Bottom Corner Telegram Invite Strip (single-line, compact on mobile, luminous, no @username) */}
+        <div className="relative z-20 w-full max-w-6xl mx-auto px-3 sm:px-8 pb-3 sm:pb-5 pt-1 flex justify-start shrink-0">
+          <a
+            href="https://t.me/kurdistaninfohistorybot"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`group preserve-contrast relative overflow-hidden inline-flex items-center gap-1.5 sm:gap-2 max-w-full px-2 py-1.5 sm:px-3 sm:py-1.5 rounded-lg border bg-gradient-to-br transition-all duration-300 hover:-translate-y-0.5 ${
+              useDarkSurface
+                ? 'from-[#0b182e]/95 via-[#10284a]/90 to-[#0b1b34]/95 border-sky-300/45 hover:border-sky-200/85 text-slate-50 shadow-[0_0_20px_rgba(56,189,248,0.26),0_4px_14px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(186,230,253,0.34)] hover:shadow-[0_0_28px_rgba(56,189,248,0.45),0_8px_20px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(224,242,254,0.55)]'
+                : 'from-white via-[#f0f9ff] to-[#e0f2fe] border-sky-400/70 hover:border-sky-500 text-slate-900 shadow-[0_0_16px_rgba(14,165,233,0.18),0_3px_10px_rgba(15,23,42,0.08),inset_0_1px_0_rgba(255,255,255,1)] hover:shadow-[0_0_24px_rgba(14,165,233,0.32),0_6px_16px_rgba(15,23,42,0.12),inset_0_1px_0_rgba(255,255,255,1)]'
+            }`}
+          >
+            {/* Top specular hairline */}
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-x-2.5 top-0 h-[1px] bg-gradient-to-r from-transparent ${
+                useDarkSurface ? 'via-sky-200/85' : 'via-sky-400/75'
+              } to-transparent`}
+            />
+
+            {/* Subtle compositor-only diagonal light sweep */}
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 left-0 w-1/3 telegram-sheen-sweep motion-reduce:hidden ${
+                useDarkSurface
+                  ? 'bg-gradient-to-r from-transparent via-sky-200/20 to-transparent'
+                  : 'bg-gradient-to-r from-transparent via-white/80 to-transparent'
+              }`}
+            />
+
+            <span
+              className={`relative w-5 h-5 sm:w-6 sm:h-6 rounded flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-sky-600 transition-transform duration-300 group-hover:scale-105 ${
+                useDarkSurface
+                  ? 'shadow-[0_0_12px_rgba(56,189,248,0.55),inset_0_1px_0_rgba(255,255,255,0.45)]'
+                  : 'shadow-[0_0_10px_rgba(14,165,233,0.35),inset_0_1px_0_rgba(255,255,255,0.5)]'
+              }`}
+              aria-hidden="true"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white fill-current drop-shadow-[0_1px_1px_rgba(0,0,0,0.2)]"
+                aria-hidden="true"
+              >
+                <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
+              </svg>
+            </span>
+
+            <span
+              className={`relative min-w-0 truncate whitespace-nowrap text-[9.5px] min-[390px]:text-[10.5px] sm:text-[11px] font-semibold leading-none ${
+                useDarkSurface
+                  ? 'text-slate-100 group-hover:text-white'
+                  : 'text-slate-900 group-hover:text-slate-950'
+              }`}
+            >
+              {isEn
+                ? 'Join us on Telegram to stay updated with our latest posts'
+                : 'بۆ ئاگاداربوون لە دوایین بڵاوکراوەکانمان لە تێلیگرام لەگەڵمان بن'}
+            </span>
+
+            <ArrowUpRight
+              className={`relative w-3 h-3 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 ${
+                useDarkSurface ? 'text-sky-300' : 'text-sky-600'
+              }`}
+              aria-hidden="true"
+            />
+          </a>
+        </div>
       </div>
     </section>
   );
 };
+
 
 

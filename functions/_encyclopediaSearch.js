@@ -343,6 +343,60 @@ export async function getEncyclopediaCatalog(lang = 'ckb', env = {}, options = {
   }
 }
 
+export async function invalidateCatalogCache(lang) {
+  const targets = lang === 'en' || lang === 'ckb' ? [lang] : ['ckb', 'en'];
+  const hasEdgeCache = typeof caches !== 'undefined' && caches && caches.default;
+  for (const l of targets) {
+    memoryCatalogCache.delete(l);
+    memoryCollectionsCache.delete(l);
+    if (hasEdgeCache) {
+      try {
+        await caches.default.delete(`https://kurdistan-bot-cache.internal/catalog-v1/${l}`);
+      } catch {
+        // ignore edge cache delete error
+      }
+    }
+  }
+}
+
+export async function fetchFirestoreFactById(factId, lang = 'ckb', env = {}) {
+  const numericId = Number(factId);
+  if (!Number.isFinite(numericId)) return null;
+
+  const normalizedLang = lang === 'en' ? 'en' : 'ckb';
+  const collectionName = normalizedLang === 'en' ? 'facts_en' : 'facts';
+  const projectId = env.FIREBASE_PROJECT_ID || FIREBASE_PUBLIC_CONFIG.projectId;
+  const databaseId = env.FIREBASE_DATABASE_ID || FIREBASE_PUBLIC_CONFIG.firestoreDatabaseId;
+  const apiKey = env.FIREBASE_API_KEY || FIREBASE_PUBLIC_CONFIG.apiKey;
+  const appId = env.FIREBASE_APP_ID || FIREBASE_PUBLIC_CONFIG.appId;
+
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents/${encodeURIComponent(
+    collectionName
+  )}/${encodeURIComponent(String(numericId))}?key=${encodeURIComponent(apiKey)}`;
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        'X-Firebase-GMPID': appId,
+      },
+    });
+    if (!response.ok) return null;
+    const docData = await response.json();
+    const docFields = docData?.fields;
+    if (!docFields) return null;
+    const raw = {};
+    for (const [k, v] of Object.entries(docFields)) {
+      raw[k] = decodeFirestoreValue(v);
+    }
+    return normalizeFactRecord(raw);
+  } catch {
+    return null;
+  }
+}
+
 const CONVERSATIONAL_STOPWORDS = new Set([
   // Kurdish conversational fillers
   'باسی', 'دەربارەی', 'زانیاری', 'لەسەر', 'سەبارەت', 'بە', 'چییە', 'چیە', 'کێیە', 'کیە',
@@ -541,7 +595,9 @@ export async function getTopicById(topicId, options = {}) {
   const { lang = 'ckb', env = {}, forceRefresh = false } = options;
   const normalizedLang = lang === 'en' ? 'en' : 'ckb';
   const catalog = await getEncyclopediaCatalog(normalizedLang, env, { forceRefresh });
-  return catalog.find((f) => f.id === numericId) || null;
+  const match = catalog.find((f) => f.id === numericId);
+  if (match) return match;
+  return fetchFirestoreFactById(numericId, normalizedLang, env);
 }
 
 export async function getRandomTopic(options = {}) {

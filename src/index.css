@@ -1332,3 +1332,31 @@ button:active:not(:disabled), [role="button"]:active:not(:disabled), .interactiv
   animation: heroMoveBtt 11s ease-in-out infinite alternate;
   will-change: transform;
 }
+
+/* Subtle GPU-composited light sheen for the Telegram invite card */
+@keyframes telegramCardSheen {
+  0%, 72% {
+    transform: translateX(-140%) skewX(-20deg);
+    opacity: 0;
+  }
+  80% {
+    opacity: 0.55;
+  }
+  92%, 100% {
+    transform: translateX(260%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+.telegram-sheen-sweep {
+  animation: telegramCardSheen 6.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .telegram-sheen-sweep {
+    animation: none;
+    opacity: 0;
+  }
+}
+

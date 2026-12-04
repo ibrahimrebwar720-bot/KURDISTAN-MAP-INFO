@@ -2,11 +2,13 @@ import {
   buildTopicSummary,
   buildTopicWebsiteUrl,
   detectQueryLanguage,
+  fetchFirestoreFactById,
   getEncyclopediaCategories,
   getLatestTopics,
   getRandomTopic,
   getTopicById,
   getTopicsByCategoryPage,
+  invalidateCatalogCache,
   searchEncyclopedia,
 } from './_encyclopediaSearch.js';
 import { createTelegramD1Store } from './_telegramD1Store.js';
@@ -283,6 +285,12 @@ function stripButtonStyles(payload) {
   };
 }
 
+function stripEffectId(payload) {
+  if (!payload || typeof payload !== 'object' || !('message_effect_id' in payload)) return payload;
+  const { message_effect_id: _removed, ...rest } = payload;
+  return rest;
+}
+
 async function callTelegramApi(botToken, method, payload) {
   const send = async (bodyPayload) => {
     const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
@@ -297,13 +305,22 @@ async function callTelegramApi(botToken, method, payload) {
     }
   };
 
-  const data = await send(payload);
-  if (
-    !data?.ok &&
-    payload?.reply_markup?.inline_keyboard &&
-    /\bstyle\b/i.test(String(data?.description || ''))
-  ) {
-    return send(stripButtonStyles(payload));
+  let currentPayload = payload;
+  let data = await send(currentPayload);
+  if (!data?.ok) {
+    const desc = String(data?.description || '');
+    let retried = false;
+    if (currentPayload?.reply_markup?.inline_keyboard && /\bstyle\b/i.test(desc)) {
+      currentPayload = stripButtonStyles(currentPayload);
+      retried = true;
+    }
+    if ('message_effect_id' in (currentPayload || {}) && /\beffect/i.test(desc)) {
+      currentPayload = stripEffectId(currentPayload);
+      retried = true;
+    }
+    if (retried) {
+      data = await send(currentPayload);
+    }
   }
   return data;
 }
@@ -1835,5 +1852,532 @@ export async function handleTelegramStatusRequest(request, env = {}) {
           lastErrorMessage: info.result.last_error_message || '',
         }
       : null,
+  });
+}
+
+// ============================================================================
+// Admin Broadcast Auth & Live New-Topic Broadcast to Telegram Users/Groups
+// ============================================================================
+
+const EPHEMERAL_FALLBACK_KEY_BYTES = (() => {
+  const arr = new Uint8Array(32);
+  crypto.getRandomValues(arr);
+  return arr;
+})();
+
+function toBase64Url(bytes) {
+  let binary = '';
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < view.length; i++) {
+    binary += String.fromCharCode(view[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(str) {
+  const padded = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  const base64 = padded + '='.repeat(padLen);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function toHex(bytes) {
+  return Array.from(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function derivePasscodeHash(passcode, saltHex) {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(String(passcode)),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: textEncoder.encode(String(saltHex)),
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return toHex(new Uint8Array(bits));
+}
+
+async function getBroadcastSigningKey(env = {}) {
+  const secretSource = String(
+    env.ADMIN_SESSION_SECRET || env.TELEGRAM_WEBHOOK_SECRET || env.TELEGRAM_BOT_TOKEN || ''
+  ).trim();
+  const rawKey = secretSource ? textEncoder.encode(secretSource) : EPHEMERAL_FALLBACK_KEY_BYTES;
+  return crypto.subtle.importKey(
+    'raw',
+    rawKey,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  );
+}
+
+async function createAdminBearerToken(env = {}) {
+  const payload = {
+    role: 'admin',
+    iat: Date.now(),
+    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+  };
+  const payloadB64 = toBase64Url(textEncoder.encode(JSON.stringify(payload)));
+  const key = await getBroadcastSigningKey(env);
+  const sig = await crypto.subtle.sign('HMAC', key, textEncoder.encode(payloadB64));
+  return `${payloadB64}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+async function verifyAdminBroadcastBearer(request, env = {}) {
+  const authHeader = request.headers.get('authorization') || '';
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) return false;
+
+  const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  if (webhookSecret && timingSafeEqualString(token, webhookSecret)) {
+    return true;
+  }
+
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return false;
+
+  try {
+    const key = await getBroadcastSigningKey(env);
+    const sigBytes = fromBase64Url(sigB64);
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes,
+      textEncoder.encode(payloadB64)
+    );
+    if (!valid) return false;
+    const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64)));
+    return Boolean(
+      payload &&
+        payload.role === 'admin' &&
+        typeof payload.exp === 'number' &&
+        payload.exp > Date.now()
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getTelegramStoreFromEnv(env = {}) {
+  return (
+    env.TELEGRAM_STORE ||
+    createTelegramD1Store(env.DB || env.TELEGRAM_DB || env.D1_DB)
+  );
+}
+
+function isSameOriginWriteAllowed(request) {
+  const originHeader = request.headers.get('origin');
+  if (!originHeader) return true;
+  try {
+    const reqUrl = new URL(request.url);
+    const originUrl = new URL(originHeader);
+    return reqUrl.host === originUrl.host;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Admin Broadcast Auth Status & Passcode Verification/Claim:
+ * GET  /api/telegram/broadcast-auth
+ * POST /api/telegram/broadcast-auth { passcode, action?: 'login' | 'claim' }
+ */
+export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
+  if (!isSameOriginWriteAllowed(request)) {
+    return jsonResponse({ ok: false, error: 'Forbidden cross-origin request.' }, 403);
+  }
+
+  const store = getTelegramStoreFromEnv(env);
+  const envPasscode = String(env.ADMIN_PASSCODE || '').trim();
+  const botConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || '').trim());
+
+  if (request.method === 'GET') {
+    const claimedRecord = await store?.getAdminPasscodeRecord?.().catch(() => null);
+    const mode = envPasscode ? 'env' : claimedRecord ? 'claimed' : 'unclaimed';
+    return jsonResponse({
+      ok: true,
+      mode,
+      botConfigured,
+      storeConfigured: Boolean(store),
+    });
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse({ ok: false, error: 'Method not allowed.' }, 405);
+  }
+
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body.' }, 400);
+  }
+
+  const passcode = typeof body?.passcode === 'string' ? body.passcode.trim() : '';
+  const action = body?.action === 'claim' ? 'claim' : 'login';
+
+  if (passcode.length < 4 || passcode.length > 128) {
+    return jsonResponse(
+      { ok: false, error: 'Passcode must be between 4 and 128 characters.' },
+      400
+    );
+  }
+
+  if (envPasscode) {
+    if (!timingSafeEqualString(passcode, envPasscode)) {
+      return jsonResponse({ ok: false, error: 'Invalid admin passcode.' }, 401);
+    }
+    const token = await createAdminBearerToken(env);
+    return jsonResponse({ ok: true, mode: 'env', token });
+  }
+
+  if (!store?.getAdminPasscodeRecord || !store?.claimAdminPasscode) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: 'STORE_UNAVAILABLE',
+        error: 'Cloudflare D1 binding (DB) or ADMIN_PASSCODE is required.',
+      },
+      500
+    );
+  }
+
+  const existingRecord = await store.getAdminPasscodeRecord();
+  if (!existingRecord) {
+    if (action !== 'claim') {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'ADMIN_UNCLAIMED',
+          error: 'No server admin passcode has been set yet.',
+        },
+        409
+      );
+    }
+    const saltBytes = new Uint8Array(16);
+    crypto.getRandomValues(saltBytes);
+    const saltHex = toHex(saltBytes);
+    const hash = await derivePasscodeHash(passcode, saltHex);
+    const claimed = await store.claimAdminPasscode(saltHex, hash);
+    if (!claimed) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'ALREADY_CLAIMED',
+          error: 'Admin passcode was already set by another request.',
+        },
+        409
+      );
+    }
+    const token = await createAdminBearerToken(env);
+    return jsonResponse({ ok: true, mode: 'claimed', token });
+  }
+
+  const candidateHash = await derivePasscodeHash(passcode, existingRecord.salt);
+  if (!timingSafeEqualString(candidateHash, existingRecord.passcodeHash)) {
+    return jsonResponse({ ok: false, error: 'Invalid admin passcode.' }, 401);
+  }
+
+  const token = await createAdminBearerToken(env);
+  return jsonResponse({ ok: true, mode: 'claimed', token });
+}
+
+const FREE_CELEBRATION_EFFECT_ID = '5159385139981059251'; // 🎉 confetti (free in private chats)
+
+function buildNewTopicBroadcastPayload(fact, lang, origin, recipient) {
+  const isEn = lang === 'en';
+  const directUrl = buildTopicWebsiteUrl(origin, fact.id, lang);
+  const metaLine = buildRichMetaLine(fact);
+  const hasValidImageUrl = typeof fact.imageUrl === 'string' && /^https?:\/\//i.test(fact.imageUrl);
+  const maxSummaryLen = hasValidImageUrl ? 340 : 640;
+  const { summary } = buildTopicSummary(fact, lang, maxSummaryLen);
+
+  const badge = isEn
+    ? '🆕 <b>New Historical Topic Published!</b>'
+    : '🆕 <b>بابەتێکی مێژوویی نوێ زیادکرا!</b>';
+
+  let descLine = '';
+  if (fact.desc && fact.desc !== summary) {
+    const cleanDesc = fact.desc.length > 170 ? `${fact.desc.slice(0, 167)}...` : fact.desc;
+    descLine = `<i>${escapeTelegramHtml(cleanDesc)}</i>`;
+  }
+
+  const buildBody = (rawSummary) => {
+    const lines = [badge, '', `📌 <b>${escapeTelegramHtml(fact.name)}</b>`];
+    if (metaLine) lines.push(metaLine);
+    if (descLine) lines.push(descLine);
+    if (rawSummary) {
+      const expandable = !hasValidImageUrl && rawSummary.length > 250;
+      lines.push('', richBlockquote(escapeTelegramHtml(rawSummary), expandable));
+    }
+    lines.push(
+      '',
+      `🔗 <a href="${escapeTelegramAttr(directUrl)}">${isEn ? 'Read full historical record on website' : 'خوێندنەوەی تەواوی بابەت لە وێبسایت'}</a>`
+    );
+    return lines.join('\n');
+  };
+
+  let trimmedSummary = summary || '';
+  let text = buildBody(trimmedSummary);
+  if (hasValidImageUrl && text.length > 980 && trimmedSummary.length > 80) {
+    const excess = text.length - 960;
+    trimmedSummary = `${trimmedSummary.slice(0, Math.max(60, trimmedSummary.length - excess))}...`;
+    text = buildBody(trimmedSummary);
+  }
+
+  const inlineKeyboard = [
+    [
+      {
+        text: isEn ? '📖 Read Full Details on Website' : '📖 خوێندنەوەی تەواو لە وێبسایت',
+        style: BUTTON_STYLE.SUCCESS,
+        url: directUrl,
+      },
+    ],
+    [
+      {
+        text: isEn ? '📌 Open Card in Bot' : '📌 کردنەوەی کارت لە بۆت',
+        style: BUTTON_STYLE.PRIMARY,
+        callback_data: fitCallbackData(`tp:${lang}:${fact.id}`, `tp:${lang}:${fact.id}`),
+      },
+    ],
+    [
+      {
+        text: isEn ? '📚 Topics List' : '📚 لیستی بابەتەکان',
+        style: BUTTON_STYLE.PRIMARY,
+        callback_data: `cats:${lang}`,
+      },
+      {
+        text: isEn ? '🏠 Home' : '🏠 سەرەتا',
+        style: BUTTON_STYLE.DANGER,
+        callback_data: 'home',
+      },
+    ],
+  ];
+
+  const isPrivateChat = !recipient.isGroup && Number(recipient.chatId) > 0;
+  const effectOptions = isPrivateChat ? { message_effect_id: FREE_CELEBRATION_EFFECT_ID } : {};
+
+  if (hasValidImageUrl) {
+    return {
+      method: 'sendPhoto',
+      payload: {
+        chat_id: recipient.chatId,
+        photo: fact.imageUrl,
+        caption: text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: inlineKeyboard },
+        ...effectOptions,
+      },
+      fallbackText: text,
+      inlineKeyboard,
+      effectOptions,
+    };
+  }
+
+  return {
+    method: 'sendMessage',
+    payload: {
+      chat_id: recipient.chatId,
+      text,
+      parse_mode: 'HTML',
+      disable_web_page_preview: false,
+      reply_markup: { inline_keyboard: inlineKeyboard },
+      ...effectOptions,
+    },
+    fallbackText: text,
+    inlineKeyboard,
+    effectOptions,
+  };
+}
+
+/**
+ * Authenticated New-Topic Broadcast Endpoint:
+ * POST /api/telegram/broadcast-topic
+ * Body: { factId: number, lang?: 'ckb' | 'en', force?: boolean }
+ */
+export async function handleTelegramBroadcastTopicRequest(request, env = {}) {
+  if (!isSameOriginWriteAllowed(request)) {
+    return jsonResponse({ ok: false, error: 'Forbidden cross-origin request.' }, 403);
+  }
+
+  const authorized = await verifyAdminBroadcastBearer(request, env);
+  if (!authorized) {
+    return jsonResponse({ ok: false, error: 'Unauthorized broadcast request.' }, 401);
+  }
+
+  const botToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+  if (!botToken) {
+    return jsonResponse(
+      { ok: false, error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' },
+      500
+    );
+  }
+
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON request body.' }, 400);
+  }
+
+  const factId = Number(body?.factId);
+  if (!Number.isFinite(factId) || factId <= 0) {
+    return jsonResponse({ ok: false, error: 'Missing or invalid numeric "factId".' }, 400);
+  }
+
+  const primaryLang = body?.lang === 'en' ? 'en' : 'ckb';
+  const secondaryLang = primaryLang === 'en' ? 'ckb' : 'en';
+  const force = Boolean(body?.force);
+
+  const store = getTelegramStoreFromEnv(env);
+  if (!store?.getBroadcastRecipients) {
+    return jsonResponse(
+      { ok: false, error: 'Telegram D1 store is not bound (DB).' },
+      500
+    );
+  }
+
+  if (!force && store.hasBroadcastedTopic) {
+    const existingBroadcast = await store.hasBroadcastedTopic(factId);
+    if (existingBroadcast) {
+      return jsonResponse({
+        ok: true,
+        alreadyBroadcasted: true,
+        factId,
+        sentUsers: Number(existingBroadcast.sent_users || 0),
+        sentGroups: Number(existingBroadcast.sent_groups || 0),
+        totalSent:
+          Number(existingBroadcast.sent_users || 0) +
+          Number(existingBroadcast.sent_groups || 0),
+      });
+    }
+  }
+
+  // Verify the topic directly against Firestore (never broadcast unverified client text)
+  const [primaryFact, secondaryFact] = await Promise.all([
+    fetchFirestoreFactById(factId, primaryLang, env),
+    fetchFirestoreFactById(factId, secondaryLang, env),
+  ]);
+
+  if (!primaryFact && !secondaryFact) {
+    return jsonResponse(
+      { ok: false, error: `Topic ${factId} was not found in Firestore.` },
+      404
+    );
+  }
+
+  await invalidateCatalogCache();
+
+  const recipients = await store.getBroadcastRecipients();
+  if (!recipients.length) {
+    if (store.markTopicBroadcasted) {
+      await store.markTopicBroadcasted(factId, primaryLang, {
+        sentUsers: 0,
+        sentGroups: 0,
+        failed: 0,
+      });
+    }
+    return jsonResponse({
+      ok: true,
+      factId,
+      sentUsers: 0,
+      sentGroups: 0,
+      totalSent: 0,
+      failed: 0,
+    });
+  }
+
+  const origin = resolveSiteOrigin(request, env);
+  let sentUsers = 0;
+  let sentGroups = 0;
+  let failed = 0;
+
+  const BATCH_SIZE = 20;
+  for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
+    const batch = recipients.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (recipient) => {
+        const userLang = recipient.language === 'en' ? 'en' : 'ckb';
+        let chosenFact = null;
+        let chosenLang = userLang;
+        if (userLang === primaryLang && primaryFact) {
+          chosenFact = primaryFact;
+          chosenLang = primaryLang;
+        } else if (userLang === secondaryLang && secondaryFact) {
+          chosenFact = secondaryFact;
+          chosenLang = secondaryLang;
+        } else if (primaryFact) {
+          chosenFact = primaryFact;
+          chosenLang = primaryLang;
+        } else {
+          chosenFact = secondaryFact;
+          chosenLang = secondaryLang;
+        }
+
+        const built = buildNewTopicBroadcastPayload(chosenFact, chosenLang, origin, recipient);
+        let res = await callTelegramApi(botToken, built.method, built.payload);
+
+        // If photo URL failed to fetch by Telegram, gracefully fall back to text RichMessage
+        if (!res?.ok && built.method === 'sendPhoto') {
+          res = await callTelegramApi(botToken, 'sendMessage', {
+            chat_id: recipient.chatId,
+            text: built.fallbackText,
+            parse_mode: 'HTML',
+            disable_web_page_preview: false,
+            reply_markup: { inline_keyboard: built.inlineKeyboard },
+            ...built.effectOptions,
+          });
+        }
+
+        if (res?.ok) {
+          if (recipient.isGroup || Number(recipient.chatId) < 0) {
+            sentGroups += 1;
+          } else {
+            sentUsers += 1;
+          }
+        } else {
+          failed += 1;
+        }
+      })
+    );
+
+    if (i + BATCH_SIZE < recipients.length) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+  }
+
+  if (store.markTopicBroadcasted) {
+    await store.markTopicBroadcasted(factId, primaryLang, {
+      sentUsers,
+      sentGroups,
+      failed,
+    });
+  }
+
+  return jsonResponse({
+    ok: true,
+    factId,
+    sentUsers,
+    sentGroups,
+    totalSent: sentUsers + sentGroups,
+    failed,
   });
 }

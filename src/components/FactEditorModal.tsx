@@ -37,6 +37,7 @@ import {
   Images,
   Languages,
   Shuffle,
+  Send,
 } from 'lucide-react';
 import { FactRelationsModal } from './FactRelationsModal';
 import {
@@ -86,7 +87,16 @@ interface Props {
   initialMode?: 'photo_only' | 'standard';
   collections: CollectionItem[];
   allFacts?: FactItem[];
-  onSave: (fact: FactItem, options?: { isEdit?: boolean; skipCrossLangPrompt?: boolean }) => void;
+  onSave: (
+    fact: FactItem,
+    options?: {
+      isEdit?: boolean;
+      skipCrossLangPrompt?: boolean;
+      notifyTelegram?: boolean;
+      deferBroadcast?: boolean;
+    }
+  ) => void;
+  onBroadcastNewTopic?: (fact: FactItem, lang: 'ckb' | 'en') => void;
   onDelete?: (factId: number, options?: { deleteFromEnglish?: boolean }) => void;
   onStartPickLocation: () => void;
   pickedCoords?: { lat: number; lng: number } | null;
@@ -102,6 +112,7 @@ export const FactEditorModal: React.FC<Props> = ({
   collections: _collections,
   allFacts = [],
   onSave,
+  onBroadcastNewTopic,
   onDelete,
   onStartPickLocation,
   pickedCoords,
@@ -132,6 +143,7 @@ export const FactEditorModal: React.FC<Props> = ({
   const [isSavingAndTranslating, setIsSavingAndTranslating] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [dispersionNotice, setDispersionNotice] = useState<string | null>(null);
+  const [notifyTelegram, setNotifyTelegram] = useState<boolean>(true);
 
   const duplicateNotesOwner = useMemo(() => {
     if (!isOpen || !additionalNotes.trim() || !allFacts.length) return null;
@@ -1373,7 +1385,10 @@ export const FactEditorModal: React.FC<Props> = ({
     e.preventDefault();
     const item = buildFactItemFromForm();
     if (!item) return;
-    onSave(item, { isEdit: Boolean(factToEdit) });
+    onSave(item, {
+      isEdit: Boolean(factToEdit),
+      notifyTelegram: !factToEdit && notifyTelegram,
+    });
     onClose();
   };
 
@@ -1382,11 +1397,23 @@ export const FactEditorModal: React.FC<Props> = ({
     if (!item || isSavingAndTranslating) return;
     setIsSavingAndTranslating(true);
     setAiError(null);
+    const shouldBroadcast = !factToEdit && notifyTelegram;
     try {
-      onSave(item, { isEdit: Boolean(factToEdit), skipCrossLangPrompt: true });
+      onSave(item, {
+        isEdit: Boolean(factToEdit),
+        skipCrossLangPrompt: true,
+        notifyTelegram: shouldBroadcast,
+        deferBroadcast: shouldBroadcast,
+      });
       await translateFactToEnglishDetailed(item);
+      if (shouldBroadcast && onBroadcastNewTopic) {
+        onBroadcastNewTopic(item, language);
+      }
       onClose();
     } catch (err) {
+      if (shouldBroadcast && onBroadcastNewTopic) {
+        onBroadcastNewTopic(item, language);
+      }
       setAiError(formatTranslationError(err, language));
     } finally {
       setIsSavingAndTranslating(false);
@@ -3731,6 +3758,36 @@ export const FactEditorModal: React.FC<Props> = ({
               <AlertCircle className={`w-4 h-4 shrink-0 ${isDark ? 'text-rose-400' : 'text-rose-600'}`} />
               <span>{aiError}</span>
             </div>
+          )}
+
+          {/* Auto-Broadcast New Topic to Telegram Users Toggle */}
+          {!factToEdit && (
+            <label
+              className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
+                notifyTelegram
+                  ? isDark
+                    ? 'bg-sky-500/12 border-sky-400/40 text-sky-100'
+                    : 'bg-sky-50 border-sky-300 text-sky-950'
+                  : isDark
+                  ? 'bg-white/[0.03] border-white/10 text-slate-300'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Send className={`w-4 h-4 shrink-0 ${notifyTelegram ? 'text-sky-400' : 'text-slate-400'}`} />
+                <span className="font-bold">
+                  {isEn
+                    ? 'Automatically send this new topic as a message to Telegram bot users'
+                    : 'ناردنی ڕاستەوخۆ وەک نامە بۆ بەکارهێنەرانی بۆتی تێلیگرام'}
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={notifyTelegram}
+                onChange={(e) => setNotifyTelegram(e.target.checked)}
+                className="w-4 h-4 accent-sky-500 cursor-pointer shrink-0"
+              />
+            </label>
           )}
 
           {/* Action Buttons Bar */}

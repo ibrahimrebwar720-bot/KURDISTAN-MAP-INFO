@@ -28,6 +28,24 @@ CREATE TABLE IF NOT EXISTS telegram_chats (
   updated_at TEXT
 )`;
 
+const CREATE_BROADCASTED_TOPICS_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS telegram_broadcasted_topics (
+  fact_id INTEGER PRIMARY KEY,
+  lang TEXT NOT NULL,
+  broadcasted_at TEXT NOT NULL,
+  sent_users INTEGER DEFAULT 0,
+  sent_groups INTEGER DEFAULT 0,
+  failed_count INTEGER DEFAULT 0
+)`;
+
+const CREATE_ADMIN_AUTH_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS telegram_admin_auth (
+  id TEXT PRIMARY KEY,
+  passcode_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  claimed_at TEXT NOT NULL
+)`;
+
 async function ensureD1Schema(db) {
   if (!db || typeof db.prepare !== 'function') return;
   if (initializedDbs.has(db)) return;
@@ -36,10 +54,17 @@ async function ensureD1Schema(db) {
   if (!pending) {
     pending = (async () => {
       if (typeof db.batch === 'function') {
-        await db.batch([db.prepare(CREATE_USERS_TABLE_SQL), db.prepare(CREATE_CHATS_TABLE_SQL)]);
+        await db.batch([
+          db.prepare(CREATE_USERS_TABLE_SQL),
+          db.prepare(CREATE_CHATS_TABLE_SQL),
+          db.prepare(CREATE_BROADCASTED_TOPICS_TABLE_SQL),
+          db.prepare(CREATE_ADMIN_AUTH_TABLE_SQL),
+        ]);
       } else {
         await db.prepare(CREATE_USERS_TABLE_SQL).run();
         await db.prepare(CREATE_CHATS_TABLE_SQL).run();
+        await db.prepare(CREATE_BROADCASTED_TOPICS_TABLE_SQL).run();
+        await db.prepare(CREATE_ADMIN_AUTH_TABLE_SQL).run();
       }
       initializedDbs.add(db);
     })().finally(() => {
@@ -226,6 +251,122 @@ export function createTelegramD1Store(db) {
         chats: groupCount,
       };
     },
+
+    async getBroadcastRecipients() {
+      await ensureD1Schema(db);
+      const [usersRes, chatsRes] = await Promise.all([
+        db
+          .prepare('SELECT telegram_id, language FROM telegram_users WHERE COALESCE(is_bot, 0) = 0')
+          .all(),
+        db
+          .prepare(
+            `SELECT telegram_id, type, language FROM telegram_chats
+             WHERE (type IN ('private', 'group', 'supergroup') OR (type = 'unknown' AND telegram_id < 0))
+               AND telegram_id NOT IN (SELECT telegram_id FROM telegram_users WHERE is_bot = 1)`
+          )
+          .all(),
+      ]);
+
+      const recipientsMap = new Map();
+
+      for (const row of usersRes?.results || []) {
+        const chatId = Number(row?.telegram_id);
+        if (!Number.isFinite(chatId) || chatId === 0) continue;
+        recipientsMap.set(String(chatId), {
+          chatId,
+          language: normalizeLang(row?.language),
+          isGroup: chatId < 0,
+        });
+      }
+
+      for (const row of chatsRes?.results || []) {
+        const chatId = Number(row?.telegram_id);
+        if (!Number.isFinite(chatId) || chatId === 0) continue;
+        const isGroup =
+          row?.type === 'group' || row?.type === 'supergroup' || chatId < 0;
+        const key = String(chatId);
+        const existing = recipientsMap.get(key);
+        if (!existing || isGroup) {
+          recipientsMap.set(key, {
+            chatId,
+            language: existing && !isGroup ? existing.language : normalizeLang(row?.language),
+            isGroup,
+          });
+        }
+      }
+
+      return Array.from(recipientsMap.values());
+    },
+
+    async hasBroadcastedTopic(factId) {
+      await ensureD1Schema(db);
+      const row = await db
+        .prepare('SELECT fact_id, broadcasted_at, sent_users, sent_groups FROM telegram_broadcasted_topics WHERE fact_id = ?')
+        .bind(Number(factId))
+        .first();
+      return row || null;
+    },
+
+    async markTopicBroadcasted(factId, lang, counts = {}) {
+      await ensureD1Schema(db);
+      const now = new Date().toISOString();
+      await db
+        .prepare(
+          `INSERT INTO telegram_broadcasted_topics (
+            fact_id, lang, broadcasted_at, sent_users, sent_groups, failed_count
+          ) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(fact_id) DO UPDATE SET
+            lang = excluded.lang,
+            broadcasted_at = excluded.broadcasted_at,
+            sent_users = excluded.sent_users,
+            sent_groups = excluded.sent_groups,
+            failed_count = excluded.failed_count`
+        )
+        .bind(
+          Number(factId),
+          normalizeLang(lang),
+          now,
+          Number(counts.sentUsers || 0),
+          Number(counts.sentGroups || 0),
+          Number(counts.failed || 0)
+        )
+        .run();
+    },
+
+    async getAdminPasscodeRecord() {
+      await ensureD1Schema(db);
+      const row = await db
+        .prepare('SELECT id, passcode_hash, salt, claimed_at FROM telegram_admin_auth WHERE id = ?')
+        .bind('primary')
+        .first();
+      if (!row) return null;
+      return {
+        passcodeHash: String(row.passcode_hash || ''),
+        salt: String(row.salt || ''),
+        claimedAt: String(row.claimed_at || ''),
+      };
+    },
+
+    async claimAdminPasscode(salt, passcodeHash) {
+      await ensureD1Schema(db);
+      const now = new Date().toISOString();
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO telegram_admin_auth (id, passcode_hash, salt, claimed_at)
+           VALUES ('primary', ?, ?, ?)`
+        )
+        .bind(String(passcodeHash), String(salt), now)
+        .run();
+      const stored = await db
+        .prepare('SELECT passcode_hash, salt FROM telegram_admin_auth WHERE id = ?')
+        .bind('primary')
+        .first();
+      return Boolean(
+        stored &&
+          stored.passcode_hash === String(passcodeHash) &&
+          stored.salt === String(salt)
+      );
+    },
   };
 }
 
@@ -236,6 +377,8 @@ export function createTelegramD1Store(db) {
 export function createMemoryTelegramStore() {
   const users = new Map();
   const chats = new Map();
+  const broadcastedTopics = new Map();
+  let adminAuthRecord = null;
 
   return {
     async recordUpdate(update) {
@@ -314,6 +457,71 @@ export function createMemoryTelegramStore() {
         }
       }
       return { users: users.size, groups: groupCount, chats: groupCount };
+    },
+
+    async getBroadcastRecipients() {
+      const recipientsMap = new Map();
+
+      for (const user of users.values()) {
+        if (user.isBot) continue;
+        const chatId = Number(user.telegramId);
+        if (!Number.isFinite(chatId) || chatId === 0) continue;
+        recipientsMap.set(String(chatId), {
+          chatId,
+          language: normalizeLang(user.language),
+          isGroup: chatId < 0,
+        });
+      }
+
+      for (const chat of chats.values()) {
+        const chatId = Number(chat.telegramId);
+        if (!Number.isFinite(chatId) || chatId === 0) continue;
+        if (users.get(String(chatId))?.isBot) continue;
+        const isGroup =
+          chat.type === 'group' || chat.type === 'supergroup' || (chat.type === 'unknown' && chatId < 0);
+        if (!isGroup && chat.type !== 'private') continue;
+        const key = String(chatId);
+        const existing = recipientsMap.get(key);
+        if (!existing || isGroup) {
+          recipientsMap.set(key, {
+            chatId,
+            language: existing && !isGroup ? existing.language : normalizeLang(chat.language),
+            isGroup,
+          });
+        }
+      }
+
+      return Array.from(recipientsMap.values());
+    },
+
+    async hasBroadcastedTopic(factId) {
+      return broadcastedTopics.get(Number(factId)) || null;
+    },
+
+    async markTopicBroadcasted(factId, lang, counts = {}) {
+      const record = {
+        fact_id: Number(factId),
+        lang: normalizeLang(lang),
+        broadcasted_at: new Date().toISOString(),
+        sent_users: Number(counts.sentUsers || 0),
+        sent_groups: Number(counts.sentGroups || 0),
+        failed_count: Number(counts.failed || 0),
+      };
+      broadcastedTopics.set(Number(factId), record);
+    },
+
+    async getAdminPasscodeRecord() {
+      return adminAuthRecord;
+    },
+
+    async claimAdminPasscode(salt, passcodeHash) {
+      if (adminAuthRecord) return false;
+      adminAuthRecord = {
+        salt: String(salt),
+        passcodeHash: String(passcodeHash),
+        claimedAt: new Date().toISOString(),
+      };
+      return true;
     },
   };
 }

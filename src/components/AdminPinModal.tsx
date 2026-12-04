@@ -3,6 +3,7 @@ import { ShieldCheck, X, Lock, KeyRound, AlertCircle, CheckCircle2 } from 'lucid
 import { ADMIN_SECRET_CODE } from '../types/history';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { authenticateBroadcastAdmin } from '../services/telegramBroadcastService';
 
 interface Props {
   isOpen: boolean;
@@ -53,6 +54,7 @@ export const AdminPinModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) =
     if (pin.trim() === ADMIN_SECRET_CODE) {
       setSuccess(true);
       setError(false);
+      authenticateBroadcastAdmin(pin.trim(), 'login').catch(() => {});
       clearTimers();
       successTimerRef.current = setTimeout(() => {
         onSuccess();
@@ -72,6 +74,7 @@ export const AdminPinModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) =
       setPin(nextPin);
       if (nextPin === ADMIN_SECRET_CODE) {
         setSuccess(true);
+        authenticateBroadcastAdmin(nextPin, 'login').catch(() => {});
         clearTimers();
         successTimerRef.current = setTimeout(() => {
           onSuccess();

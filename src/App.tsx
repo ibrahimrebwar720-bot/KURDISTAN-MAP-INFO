@@ -62,6 +62,10 @@ const HistoricalJourneyModal = lazyWithRetry(() => import('./components/Historic
 const AppSettingsModal = lazyWithRetry(() => import('./components/AppSettingsModal'), 'AppSettingsModal');
 const SubmittedPhotosModal = lazyWithRetry(() => import('./components/SubmittedPhotosModal'), 'SubmittedPhotosModal');
 const CrossLangSyncModal = lazyWithRetry(() => import('./components/CrossLangSyncModal'), 'CrossLangSyncModal');
+const TelegramBroadcastUnlockModal = lazyWithRetry(
+  () => import('./components/TelegramBroadcastUnlockModal'),
+  'TelegramBroadcastUnlockModal'
+);
 import { useTheme } from './context/ThemeContext';
 import { AppLanguage, useLanguage, getInitialLanguage } from './context/LanguageContext';
 import {
@@ -78,6 +82,12 @@ import {
   updateBrowserUrl,
 } from './utils/urlRouter';
 import { updateDynamicSeo } from './services/seoManager';
+import {
+  broadcastNewTopicToTelegram,
+  BroadcastTopicResult,
+  clearInMemoryBroadcastToken,
+  getInMemoryBroadcastToken,
+} from './services/telegramBroadcastService';
 
 export default function App() {
   const { colorMode } = useTheme();
@@ -124,9 +134,15 @@ export default function App() {
     error?: string;
   } | null>(null);
   const [syncToast, setSyncToast] = useState<string | null>(null);
+  const [broadcastUnlockTarget, setBroadcastUnlockTarget] = useState<{
+    factId: number;
+    factName: string;
+    factLang: AppLanguage;
+  } | null>(null);
   const syncToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTopicSwitchRef = useRef<{ id: number; name?: string } | null>(null);
   const prevLanguageRef = useRef<AppLanguage>(language);
+  const pendingCloudSavesRef = useRef<Map<number, Promise<void>>>(new Map());
 
   useEffect(() => {
     return () => {
@@ -659,6 +675,7 @@ export default function App() {
   const handleAdminLogout = () => {
     setIsAdmin(false);
     setAdminState(false);
+    clearInMemoryBroadcastToken();
   };
 
   const [factEditorMode, setFactEditorMode] = useState<'photo_only' | 'standard'>('photo_only');
@@ -679,9 +696,60 @@ export default function App() {
     setIsFactEditorOpen(true);
   };
 
+  const triggerTelegramBroadcast = useCallback(
+    async (fact: FactItem, factLang: AppLanguage) => {
+      const pendingSave = pendingCloudSavesRef.current.get(fact.id);
+      if (pendingSave) {
+        await pendingSave.catch(() => {});
+      }
+
+      if (!getInMemoryBroadcastToken()) {
+        setBroadcastUnlockTarget({
+          factId: fact.id,
+          factName: fact.name,
+          factLang,
+        });
+        return;
+      }
+
+      try {
+        const res = await broadcastNewTopicToTelegram(fact.id, factLang);
+        if (!res.alreadyBroadcasted) {
+          showSyncToast(
+            factLang === 'en'
+              ? `📢 Sent "${fact.name}" to ${res.sentUsers} user(s) & ${res.sentGroups} group(s) on Telegram ✓`
+              : `📢 بابەتی «${fact.name}» ڕاستەوخۆ بۆ ${res.sentUsers} بەکارهێنەر و ${res.sentGroups} گرووپ نێردرا ✓`
+          );
+        }
+      } catch (err) {
+        const status = (err as Error & { status?: number })?.status;
+        if (status === 401) {
+          setBroadcastUnlockTarget({
+            factId: fact.id,
+            factName: fact.name,
+            factLang,
+          });
+        } else {
+          console.warn('Telegram broadcast error:', err);
+          showSyncToast(
+            factLang === 'en'
+              ? 'Topic saved, but Telegram notification could not be sent.'
+              : 'بابەتەکە پاشەکەوت کرا، بەڵام ناردنی ئاگادارکردنەوەی تێلیگرام سەرکەوتوو نەبوو.'
+          );
+        }
+      }
+    },
+    []
+  );
+
   const handleSaveFact = (
     savedFact: FactItem,
-    options?: { isEdit?: boolean; skipCrossLangPrompt?: boolean }
+    options?: {
+      isEdit?: boolean;
+      skipCrossLangPrompt?: boolean;
+      notifyTelegram?: boolean;
+      deferBroadcast?: boolean;
+    }
   ) => {
     const prevFact = facts.find((f) => f.id === savedFact.id);
     const exists = Boolean(prevFact);
@@ -696,15 +764,31 @@ export default function App() {
     }
     setPickedCoords(null);
 
+    const isEditFlow = options?.isEdit ?? exists;
+    const shouldBroadcastImmediately =
+      isAdmin && !isEditFlow && options?.notifyTelegram !== false && !options?.deferBroadcast;
+
     // Persist text/topic data to Firestore cloud (URLs only, zero binary uploads)
-    saveFactToCloud(savedFact, language).catch((err) => {
-      console.error('Failed to sync fact to cloud:', err);
-      showSyncToast(
-        language === 'en'
-          ? 'Failed to save changes to cloud database.'
-          : 'پاشەکەوتکردن لە بنکەی داتای هەوردا سەرکەوتوو نەبوو.'
-      );
-    });
+    const cloudSavePromise = saveFactToCloud(savedFact, language)
+      .then(() => {
+        if (shouldBroadcastImmediately) {
+          return triggerTelegramBroadcast(savedFact, language);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to sync fact to cloud:', err);
+        showSyncToast(
+          language === 'en'
+            ? 'Failed to save changes to cloud database.'
+            : 'پاشەکەوتکردن لە بنکەی داتای هەوردا سەرکەوتوو نەبوو.'
+        );
+      })
+      .finally(() => {
+        if (pendingCloudSavesRef.current.get(savedFact.id) === cloudSavePromise) {
+          pendingCloudSavesRef.current.delete(savedFact.id);
+        }
+      });
+    pendingCloudSavesRef.current.set(savedFact.id, cloudSavePromise);
 
     // Bidirectional cross-language sync (`ckb <-> en`) for edits & new entries
     const targetLang: AppLanguage = language === 'ckb' ? 'en' : 'ckb';
@@ -1239,6 +1323,11 @@ export default function App() {
           collections={collections}
           allFacts={facts}
           onSave={handleSaveFact}
+          onBroadcastNewTopic={(fact: FactItem, lang: AppLanguage) => {
+            if (isAdmin) {
+              triggerTelegramBroadcast(fact, lang);
+            }
+          }}
           onDelete={handleDeleteFact}
           onStartPickLocation={handleStartPickLocation}
           pickedCoords={pickedCoords}
@@ -1344,6 +1433,24 @@ export default function App() {
           changedLabelsEn={crossLangSyncTarget.changedLabelsEn}
           onConfirmYes={handleConfirmCrossLangSync}
           onDeclineNo={() => setCrossLangSyncTarget(null)}
+        />
+      )}
+
+      {/* Telegram Broadcast Unlock / One-Time Passcode Setup Modal */}
+      {broadcastUnlockTarget && (
+        <TelegramBroadcastUnlockModal
+          isOpen={Boolean(broadcastUnlockTarget)}
+          factId={broadcastUnlockTarget.factId}
+          factName={broadcastUnlockTarget.factName}
+          factLang={broadcastUnlockTarget.factLang}
+          onClose={() => setBroadcastUnlockTarget(null)}
+          onBroadcastSuccess={(res: BroadcastTopicResult) => {
+            showSyncToast(
+              language === 'en'
+                ? `📢 Broadcast sent to ${res.sentUsers} user(s) & ${res.sentGroups} group(s) on Telegram ✓`
+                : `📢 بابەتە نوێکە ڕاستەوخۆ بۆ ${res.sentUsers} بەکارهێنەر و ${res.sentGroups} گرووپ نێردرا ✓`
+            );
+          }}
         />
       )}
 
