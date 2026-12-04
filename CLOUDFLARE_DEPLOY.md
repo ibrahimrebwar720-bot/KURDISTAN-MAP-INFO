@@ -97,6 +97,11 @@ npx wrangler pages deploy dist --project-name=kurdistan-map-info
 - `TELEGRAM_WEBHOOK_SECRET`: وشەیەکی نهێنی هەڕەمەکی خۆت داینێ بۆ پاراستنی وێبهووکەکە (وەک **Secret** زیادی بکە).
 - `PUBLIC_SITE_URL`: ناونیشانی سەرەکی وێبسایتەکەت (بۆ نموونە `https://kurdistan-map-info.pages.dev`) تا دوگمەی «خوێندنەوەی تەواو» ڕاستەوخۆ وێبسایتەکەت بکاتەوە.
 
+**Web App و MongoDB بۆ بۆت:**
+- دوگمەی Web App تەنها لە گفتوگۆی تایبەتی و بە ناونیشانی HTTPS دەردەکەوێت. دۆمەینی `PUBLIC_SITE_URL` لە `@BotFather` بە فەرمانی `/setdomain` تۆمار بکە.
+- بۆ پاشەکەوتکردنی بەکارهێنەر، گفتوگۆ و زمان، بۆتەکە لە Node.js server ڕابکە و ئەم گۆڕاوانە زیاد بکە: `MONGODB_URI` و `MONGODB_DATABASE` (ئارەزوومەندانە؛ بنەڕەت `kurdistan_telegram` ـە).
+- MongoDB لەم پەیوەستکردنەدا لە ڕێگەی Node.js server کار دەکات؛ Cloudflare Worker پەیوەندیی ڕاستەوخۆی MongoDB نییە. لە Worker ـدا `/stats` بەردەستبوونی MongoDB ڕادەگەیەنێت، بەڵام تۆمارکردن و ئامار تەنها کاتێک کار دەکەن کە `MONGODB_URI` لە Node server ڕێکخرابێت.
+
 دوای دیپلۆیکردن و دانانی گۆڕاوەکان، تەنها یەک جار ئەم داواکارییە بنێرە بۆ بەستنەوەی بۆتەکە بە ماڵپەڕەکەتەوە:
 ```bash
 curl -X POST "https://YOUR_DOMAIN/api/telegram/setup" \

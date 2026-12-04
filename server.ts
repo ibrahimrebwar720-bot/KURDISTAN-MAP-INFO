@@ -11,6 +11,7 @@ import {
   handleTelegramSetupRequest,
   handleTelegramStatusRequest,
 } from './functions/_telegramBot.js';
+import { createTelegramMongoStore } from './functions/_telegramMongoNode.js';
 
 function parseCliArg(flag: string): string | undefined {
   const args = process.argv.slice(2);
@@ -302,6 +303,11 @@ interface TranslateFactRequestBody {
 
 async function startServer() {
   const app = express();
+  const telegramStore = createTelegramMongoStore(
+    process.env.MONGODB_URI,
+    process.env.MONGODB_DATABASE || 'kurdistan_telegram'
+  );
+  const telegramEnv = Object.assign({}, process.env, { TELEGRAM_STORE: telegramStore });
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
   app.use((err: unknown, _req: Request, res: Response, next: (err?: unknown) => void) => {
@@ -313,7 +319,10 @@ async function startServer() {
   });
 
   const adaptWebHandler =
-    (handler: (request: globalThis.Request, env: NodeJS.ProcessEnv) => Promise<globalThis.Response>) =>
+    (
+      handler: (request: globalThis.Request, env: Record<string, unknown>) => Promise<globalThis.Response>,
+      env: Record<string, unknown> = process.env
+    ) =>
     async (req: Request, res: Response) => {
       try {
         const protocol = req.protocol || 'http';
@@ -333,7 +342,7 @@ async function startServer() {
           headers,
           body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
         });
-        const webRes = await handler(webReq, process.env);
+        const webRes = await handler(webReq, env);
         res.status(webRes.status);
         webRes.headers.forEach((value, key) => {
           res.setHeader(key, value);
@@ -354,9 +363,9 @@ async function startServer() {
   app.get('/api/bot/search', adaptWebHandler(handleBotSearchRequest));
   app.options('/api/bot/topic', adaptWebHandler(handleBotTopicRequest));
   app.get('/api/bot/topic', adaptWebHandler(handleBotTopicRequest));
-  app.post('/api/telegram/webhook', adaptWebHandler(handleTelegramWebhookRequest));
-  app.post('/api/telegram/setup', adaptWebHandler(handleTelegramSetupRequest));
-  app.get('/api/telegram/status', adaptWebHandler(handleTelegramStatusRequest));
+  app.post('/api/telegram/webhook', adaptWebHandler(handleTelegramWebhookRequest, telegramEnv));
+  app.post('/api/telegram/setup', adaptWebHandler(handleTelegramSetupRequest, telegramEnv));
+  app.get('/api/telegram/status', adaptWebHandler(handleTelegramStatusRequest, telegramEnv));
 
   app.post('/api/translate-fact', async (req: Request, res: Response) => {
     try {

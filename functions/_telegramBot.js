@@ -322,59 +322,207 @@ async function sendTopicCardToChat(botToken, chatId, fact, lang, origin, extraMa
   });
 }
 
-async function sendWelcomeMessage(botToken, chatId, lang, origin) {
+async function sendWelcomeMessage(botToken, chatId, lang, origin, editTarget = null, page = 0) {
   const isEn = lang === 'en';
+  if (page === 1) {
+    const text = isEn
+      ? [
+          'ℹ️ <b>How to use the bot</b>',
+          '',
+          '• Send a name, place, event, or keyword to search the encyclopedia.',
+          '• Open <b>Topics</b> to browse categories and pages.',
+          '• Choose <b>Random</b> or <b>Latest</b> for quick discoveries.',
+          '• Open a result to see its formatted summary, image, and full website article.',
+          '',
+          'Commands: <code>/start</code>, <code>/list</code>, <code>/random</code>, <code>/latest</code>, <code>/lang</code> (<code>/language</code>), <code>/stats</code>.',
+        ].join('\n')
+      : [
+          'ℹ️ <b>چۆنیەتی بەکارهێنانی بۆت</b>',
+          '',
+          '• ناو، شوێن، ڕووداو یان وشەیەکی سەرەکی بنێرە بۆ گەڕان لە زانیارییەکان.',
+          '• دوگمەی <b>بابەتەکان</b> هەڵبژێرە بۆ گەڕان بە پۆلێن و لاپەڕە.',
+          '• بۆ دۆزینەوەی خێرا، <b>هەڕەمەکی</b> یان <b>نوێترین</b> هەڵبژێرە.',
+          '• بابەتێک بکەرەوە بۆ بینینی پوختە، وێنە و بەستەری تەواوی بابەتەکە.',
+          '',
+          'فەرمانەکان: <code>/start</code>، <code>/list</code>، <code>/random</code>، <code>/latest</code>، <code>/lang</code> (<code>/language</code>)، <code>/stats</code>.',
+        ].join('\n');
+    return sendOrEditMessage(
+      botToken,
+      chatId,
+      text,
+      [
+        [{ text: isEn ? '📖 Help' : '📖 ڕێنمایی', callback_data: `help:${lang}:home` }],
+        [{ text: isEn ? '⬅️ Back' : '⬅️ گەڕانەوە', callback_data: `start:${lang}:0` }],
+      ],
+      editTarget
+    );
+  }
+
   const text = isEn
     ? [
         '🗺 <b>Kurdistan Historical Map Bot</b>',
         '',
-        'Write the name of any Kurdish principality, historical figure, ancient site, city, or battle (e.g. <code>Baban</code>, <code>Ardalan</code>, <code>Shanidar</code>, <code>Saladin</code>).',
+        'Send the name of a Kurdish principality, historical figure, ancient site, city, or event (for example: <code>Baban</code>, <code>Ardalan</code>, or <code>Shanidar</code>).',
         '',
-        'I will reply with a concise summary and a direct button to open the full interactive topic on the website.',
+        'I’ll reply with a concise summary and links to explore the full topic.',
       ].join('\n')
     : [
         '🗺 <b>بۆتی نەخشەی مێژوویی کوردستان</b>',
         '',
-        'ناوی هەر میرنشین، کەسایەتی، شوێنەوار، شار یان ڕووداوێکی مێژوویی بنووسە (بۆ نموونە: <code>بابان</code>، <code>ئەردەڵان</code>، <code>شانەدەر</code>، <code>قازی محەمەد</code>).',
+        'ناوی میرنشین، کەسایەتیی مێژوویی، شوێنەوار، شار یان ڕووداوێک بنێرە (بۆ نموونە: <code>بابان</code>، <code>ئەردەڵان</code> یان <code>شانەدەر</code>).',
         '',
-        'من پوختەی بابەتەکەت بۆ دەهێنمەوە و دوگمەی ڕاستەوخۆشت دەدەمێ بۆ کردنەوەی درێژەی بابەتەکە لە وێبسایتەکەدا.',
+        'پوختەی بابەتەکەت و بەستەری زیاتر بۆت دەنێرم.',
       ].join('\n');
 
   const inlineKeyboard = [
+    [{ text: isEn ? '📚 Topics' : '📚 بابەتەکان', callback_data: `cats:${lang}` }],
     [
-      {
-        text: isEn ? '📚 Topics List (Categories)' : '📚 لیستی بابەتەکان',
-        callback_data: `cats:${lang}`,
-      },
+      { text: isEn ? '🎲 Random' : '🎲 هەڕەمەکی', callback_data: `random:${lang}` },
+      { text: isEn ? '🆕 Latest' : '🆕 نوێترین', callback_data: `latest:${lang}` },
     ],
     [
-      {
-        text: isEn ? '🎲 Random Topic' : '🎲 بابەتی هەڕەمەکی',
-        callback_data: `random:${lang}`,
-      },
-      {
-        text: isEn ? '🆕 Latest Topics' : '🆕 نوێترین بابەتەکان',
-        callback_data: `latest:${lang}`,
-      },
-    ],
-    [
-      {
-        text: isEn ? '🌐 Open Website' : '🌐 کردنەوەی وێبسایت',
-        url: isEn ? `${origin}/?lang=en` : origin,
-      },
-      {
-        text: isEn ? 'کوردی ☀️' : '🇬🇧 English',
-        callback_data: `lang:${isEn ? 'ckb' : 'en'}`,
-      },
+      { text: isEn ? '🌐 Website' : '🌐 وێبسایت', url: isEn ? `${origin}/?lang=en` : origin },
+      { text: isEn ? '🌍 Language' : '🌍 زمان', callback_data: 'langs' },
     ],
   ];
 
+  if (Number(chatId) > 0 && /^https:\/\//i.test(origin)) {
+    inlineKeyboard.push([
+      {
+        text: isEn ? '📲 Open Telegram Web App' : '📲 کردنەوەی وێب ئەپی تێلیگرام',
+        web_app: { url: `${origin}/?telegram=1${isEn ? '&lang=en' : ''}` },
+      },
+    ]);
+  }
+  inlineKeyboard.push([
+    { text: isEn ? 'Next ➡️' : 'دواتر ➡️', callback_data: `start:${lang}:1` },
+  ]);
+
+  return sendOrEditMessage(botToken, chatId, text, inlineKeyboard, editTarget);
+}
+
+async function sendRichHelpMenu(botToken, chatId, lang, editTarget = null, section = 'home') {
+  const isEn = lang === 'en';
+  const sections = isEn
+    ? {
+        search: {
+          title: '🔎 Search',
+          body: '<b>Search the encyclopedia</b>\n\nSend a name, place, event, or keyword. For example: <code>Baban</code> or <code>Shanidar</code>.\n\n<i>Choose a result to open its summary, image, and full article.</i>',
+        },
+        browse: {
+          title: '📚 Browse topics',
+          body: '<b>Browse the collection</b>\n\n• <b>Topics</b> opens categories and paged lists.\n• <b>Random</b> discovers a historical topic.\n• <b>Latest</b> shows recently added entries.',
+        },
+        commands: {
+          title: '⌨️ Commands',
+          body: '<b>Bot commands</b>\n\n<code>/start</code> — Main menu\n<code>/list</code> — Browse topics\n<code>/random</code> — Random topic\n<code>/latest</code> — Latest topics\n<code>/lang</code> or <code>/language</code> — Choose language\n<code>/stats</code> — User and chat counts',
+        },
+        features: {
+          title: '🗺 Topic cards',
+          body: '<b>Rich topic cards</b>\n\nTopic results use formatted headings, dates, places, summaries, and images where available. Buttons open the full article, related topics, categories, or the map.',
+        },
+      }
+    : {
+        search: {
+          title: '🔎 گەڕان',
+          body: '<b>گەڕان لە زانیارییەکان</b>\n\nناو، شوێن، ڕووداو یان وشەیەکی سەرەکی بنێرە. بۆ نموونە: <code>بابان</code> یان <code>شانەدەر</code>.\n\n<i>ئەنجامێک هەڵبژێرە بۆ بینینی پوختە، وێنە و بابەتی تەواو.</i>',
+        },
+        browse: {
+          title: '📚 گەڕان لە بابەتەکان',
+          body: '<b>بینینی کۆمەڵە بابەتەکان</b>\n\n• <b>بابەتەکان</b> پۆلێن و لیستی لاپەڕەبەلاپەڕە دەکاتەوە.\n• <b>هەڕەمەکی</b> بابەتێکی مێژوویی دەدۆزێتەوە.\n• <b>نوێترین</b> بابەتە تازە زیادکراوەکان پیشان دەدات.',
+        },
+        commands: {
+          title: '⌨️ فەرمانەکان',
+          body: '<b>فەرمانەکانی بۆت</b>\n\n<code>/start</code> — پەڕەی سەرەتا\n<code>/list</code> — گەڕان لە بابەتەکان\n<code>/random</code> — بابەتی هەڕەمەکی\n<code>/latest</code> — نوێترین بابەتەکان\n<code>/lang</code> یان <code>/language</code> — هەڵبژاردنی زمان\n<code>/stats</code> — ژمارەی بەکارهێنەر و گفتوگۆ',
+        },
+        features: {
+          title: '🗺 کارتی بابەت',
+          body: '<b>کارتی دەوڵەمەندی بابەت</b>\n\nبابەتەکان بە ناونیشان، بەروار، شوێن، پوختە و وێنە (ئەگەر هەبێت) دەردەکەون. دوگمەکان بابەتی تەواو، بابەتە پەیوەندیدارەکان، پۆلێنەکان یان نەخشە دەکەنەوە.',
+        },
+      };
+  const safeSection = Object.hasOwn(sections, section) ? section : 'home';
+  const buttons = safeSection === 'home'
+    ? [
+        ['search', 'browse'],
+        ['commands', 'features'],
+      ].map((row) => row.map((key) => ({
+        text: sections[key].title,
+        callback_data: `help:${lang}:${key}`,
+      })))
+    : [
+        [{ text: isEn ? '↩️ Help categories' : '↩️ گەڕانەوە بۆ پۆلەکانی ڕێنمایی', callback_data: `help:${lang}:home` }],
+      ];
+
+  if (safeSection === 'home') {
+    buttons.unshift([{ text: isEn ? '⬅️ Main menu' : '⬅️ سەرەتا', callback_data: `start:${lang}:0` }]);
+  } else {
+    buttons.push([{ text: isEn ? '⬅️ Main menu' : '⬅️ سەرەتا', callback_data: `start:${lang}:0` }]);
+  }
+
+  const text = safeSection === 'home'
+    ? (isEn
+        ? '<b>📖 Kurdistan Historical Map Bot</b>\n\nChoose a section to learn how to search, browse topics, and use bot commands.'
+        : '<b>📖 بۆتی نەخشەی مێژوویی کوردستان</b>\n\nبۆ زانینی شێوازی گەڕان، بینینی بابەتەکان و بەکارهێنانی فەرمانەکان، بەشێک هەڵبژێرە.')
+    : `<b>${sections[safeSection].title}</b>\n\n${sections[safeSection].body}`;
+
+  return sendOrEditMessage(botToken, chatId, text, buttons, editTarget);
+}
+
+async function sendLanguageMenu(botToken, chatId, origin, editTarget = null, currentLang = 'ckb') {
+  const text = [
+    '🌍 <b>زمان هەڵبژێرە</b>',
+    '',
+    'زمانی بۆت بۆ ئەم گفتوگۆیە هەڵبژێرە:',
+  ].join('\n');
+  const buttons = [
+    [
+      { text: `${currentLang === 'ckb' ? '✅ ' : ''}کوردیی سۆرانی`, callback_data: 'setlang:ckb' },
+      { text: `${currentLang === 'en' ? '✅ ' : ''}English`, callback_data: 'setlang:en' },
+    ],
+    [{ text: '⬅️ گەڕانەوە بۆ سەرەتا', callback_data: `start:${currentLang}:0` }],
+  ];
+  return sendOrEditMessage(botToken, chatId, text, buttons, editTarget);
+}
+
+async function sendStatsMessage(botToken, chatId, lang, store) {
+  const isEn = lang === 'en';
+  if (!store?.getStats) {
+    return callTelegramApi(botToken, 'sendMessage', {
+      chat_id: chatId,
+      text: isEn
+        ? '📊 MongoDB statistics are unavailable. Configure MONGODB_URI on the Node server.'
+        : '📊 ئاماری MongoDB بەردەست نییە. گۆڕاوی MONGODB_URI لەسەر سێرڤەری Node ڕێکبخە.',
+      parse_mode: 'HTML',
+    });
+  }
+  let stats;
+  try {
+    stats = await store.getStats();
+  } catch (error) {
+    console.error('Telegram stats lookup failed:', error);
+    return callTelegramApi(botToken, 'sendMessage', {
+      chat_id: chatId,
+      text: isEn ? '📊 MongoDB is currently unavailable.' : '📊 MongoDB لە ئێستادا بەردەست نییە.',
+      parse_mode: 'HTML',
+    });
+  }
   return callTelegramApi(botToken, 'sendMessage', {
     chat_id: chatId,
-    text,
+    text: isEn
+      ? `📊 <b>Bot statistics</b>\n\n👤 Users: <b>${stats.users}</b>\n💬 Chats: <b>${stats.chats}</b>`
+      : `📊 <b>ئاماری بۆت</b>\n\n👤 بەکارهێنەران: <b>${stats.users}</b>\n💬 گفتوگۆکان: <b>${stats.chats}</b>`,
     parse_mode: 'HTML',
-    reply_markup: { inline_keyboard: inlineKeyboard },
   });
+}
+
+async function getStoredLanguage(store, userId, chatId, fallback = 'ckb') {
+  if (!store?.getLanguage) return fallback;
+  try {
+    return (await store.getLanguage(userId, chatId)) === 'en' ? 'en' : 'ckb';
+  } catch (error) {
+    console.error('Telegram language lookup failed:', error);
+    return fallback;
+  }
 }
 
 async function sendOrEditMessage(botToken, chatId, text, inlineKeyboard, editTarget) {
@@ -673,6 +821,12 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
   }
 
   const origin = resolveSiteOrigin(request, env);
+  const store = env.TELEGRAM_STORE;
+  try {
+    await store?.recordUpdate?.(update);
+  } catch (error) {
+    console.error('Telegram profile persistence failed:', error);
+  }
 
   try {
     // 1. Handle Inline Queries (@BotName query in any chat)
@@ -757,6 +911,7 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
 
       const parts = data.split(':');
       const action = parts[0];
+      const callbackUserId = cq.from?.id;
 
       if (action === 'topic') {
         const lang = parts[1] === 'en' ? 'en' : 'ckb';
@@ -782,9 +937,24 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
       } else if (action === 'latest') {
         const lang = parts[1] === 'en' ? 'en' : 'ckb';
         await handleLatestForChat(botToken, chatId, lang, origin, env);
-      } else if (action === 'lang') {
+      } else if (action === 'start') {
         const lang = parts[1] === 'en' ? 'en' : 'ckb';
-        await sendWelcomeMessage(botToken, chatId, lang, origin);
+        const page = Number(parts[2]) === 1 ? 1 : 0;
+        await sendWelcomeMessage(botToken, chatId, lang, origin, editTarget, page);
+      } else if (action === 'help') {
+        const lang = parts[1] === 'en' ? 'en' : 'ckb';
+        await sendRichHelpMenu(botToken, chatId, lang, editTarget, parts[2] || 'home');
+      } else if (action === 'langs' || action === 'lang') {
+        const lang = await getStoredLanguage(store, callbackUserId, chatId);
+        await sendLanguageMenu(botToken, chatId, origin, editTarget, lang);
+      } else if (action === 'setlang') {
+        const lang = parts[1] === 'en' ? 'en' : 'ckb';
+        try {
+          await store?.setLanguage?.(callbackUserId, chatId, lang);
+        } catch (error) {
+          console.error('Telegram language persistence failed:', error);
+        }
+        await sendWelcomeMessage(botToken, chatId, lang, origin, editTarget);
       }
 
       return jsonResponse({ ok: true });
@@ -795,11 +965,13 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
     if (message && message.chat && message.chat.id && typeof message.text === 'string') {
       const chatId = message.chat.id;
       const text = message.text.trim();
+      const command = text.split(/\s/, 1)[0].split('@')[0].toLowerCase();
+      const savedLang = await getStoredLanguage(store, message.from?.id, chatId);
 
       if (!text) return jsonResponse({ ok: true });
 
-      if (text.startsWith('/start')) {
-        const arg = text.slice('/start'.length).trim();
+      if (command === '/start') {
+        const arg = text.replace(/^\/start(?:@\w+)?/i, '').trim();
         const topicStartMatch = arg.match(/^topic_(ckb|en)_(\d+)$/i) || arg.match(/^topic_(\d+)$/i);
         if (topicStartMatch) {
           const lang = topicStartMatch.length === 3 ? topicStartMatch[1].toLowerCase() : 'ckb';
@@ -810,41 +982,41 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             return jsonResponse({ ok: true });
           }
         }
-        const welcomeLang = arg.toLowerCase() === 'en' ? 'en' : 'ckb';
+        const welcomeLang = arg.toLowerCase() === 'en' ? 'en' : savedLang;
         await sendWelcomeMessage(botToken, chatId, welcomeLang, origin);
         return jsonResponse({ ok: true });
       }
 
-      if (text === '/help' || text.startsWith('/help@')) {
-        await sendWelcomeMessage(botToken, chatId, 'ckb', origin);
+      if (command === '/help') {
+        await sendRichHelpMenu(botToken, chatId, savedLang);
         return jsonResponse({ ok: true });
       }
 
-      if (text === '/en' || text === '/english') {
-        await sendWelcomeMessage(botToken, chatId, 'en', origin);
+      if (command === '/language' || command === '/lang') {
+        await sendLanguageMenu(botToken, chatId, origin, null, savedLang);
         return jsonResponse({ ok: true });
       }
 
-      if (text === '/ckb' || text === '/kurdish') {
-        await sendWelcomeMessage(botToken, chatId, 'ckb', origin);
+      if (command === '/stats') {
+        await sendStatsMessage(botToken, chatId, savedLang, store);
         return jsonResponse({ ok: true });
       }
 
-      if (text === '/random' || text.startsWith('/random@')) {
-        const fact = await getRandomTopic({ lang: 'ckb', env });
+      if (command === '/random') {
+        const fact = await getRandomTopic({ lang: savedLang, env });
         if (fact) {
-          await sendTopicCardToChat(botToken, chatId, fact, 'ckb', origin);
+          await sendTopicCardToChat(botToken, chatId, fact, savedLang, origin);
         }
         return jsonResponse({ ok: true });
       }
 
-      if (text === '/list' || text.startsWith('/list@') || text === '/topics' || text === '/categories') {
-        await sendCategoriesMenu(botToken, chatId, 'ckb', origin, env);
+      if (command === '/list' || command === '/topics' || command === '/categories') {
+        await sendCategoriesMenu(botToken, chatId, savedLang, origin, env);
         return jsonResponse({ ok: true });
       }
 
-      if (text === '/latest' || text.startsWith('/latest@')) {
-        await handleLatestForChat(botToken, chatId, 'ckb', origin, env);
+      if (command === '/latest') {
+        await handleLatestForChat(botToken, chatId, savedLang, origin, env);
         return jsonResponse({ ok: true });
       }
 
@@ -856,7 +1028,7 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
 
       // Ignore unknown slash commands cleanly
       if (text.startsWith('/')) {
-        await sendWelcomeMessage(botToken, chatId, 'ckb', origin);
+        await sendWelcomeMessage(botToken, chatId, savedLang, origin);
         return jsonResponse({ ok: true });
       }
 
@@ -925,12 +1097,14 @@ export async function handleTelegramSetupRequest(request, env = {}) {
 
   const setCommandsRes = await callTelegramApi(botToken, 'setMyCommands', {
     commands: [
-      { command: 'start', description: 'دەستپێک و ڕێنمایی / Start' },
+      { command: 'start', description: 'دەستپێک و ڕێنمایی / Start and help' },
+      { command: 'help', description: 'ڕێنمایی بەکارهێنانی بۆت / Bot usage help' },
       { command: 'list', description: 'لیستی بابەتەکان بەپێی پۆلێن / Topics by category' },
-      { command: 'random', description: 'بابەتێکی مێژوویی هەڕەمەکی / Random topic' },
+      { command: 'random', description: 'بابەتێکی مێژوویی هەڕەمەکی / Random historical topic' },
       { command: 'latest', description: 'نوێترین بابەتەکان / Latest topics' },
-      { command: 'en', description: 'English mode' },
-      { command: 'ckb', description: 'دۆخی کوردی سۆرانی' },
+      { command: 'language', description: 'گۆڕینی زمانی بۆت / Change bot language' },
+      { command: 'lang', description: 'هەڵبژاردنی زمان / Choose language' },
+      { command: 'stats', description: 'ئاماری بەکارهێنەر و گفتوگۆکان / User and chat statistics' },
     ],
   });
 
