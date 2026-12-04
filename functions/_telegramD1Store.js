@@ -211,13 +211,19 @@ export function createTelegramD1Store(db) {
 
     async getStats() {
       await ensureD1Schema(db);
-      const [usersRow, chatsRow] = await Promise.all([
+      const [usersRow, groupsRow] = await Promise.all([
         db.prepare('SELECT COUNT(*) AS count FROM telegram_users').first(),
-        db.prepare('SELECT COUNT(*) AS count FROM telegram_chats').first(),
+        db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM telegram_chats WHERE type IN ('group', 'supergroup') OR (type = 'unknown' AND telegram_id < 0)`
+          )
+          .first(),
       ]);
+      const groupCount = Number(groupsRow?.count || 0);
       return {
         users: Number(usersRow?.count || 0),
-        chats: Number(chatsRow?.count || 0),
+        groups: groupCount,
+        chats: groupCount,
       };
     },
   };
@@ -297,7 +303,17 @@ export function createMemoryTelegramStore() {
     },
 
     async getStats() {
-      return { users: users.size, chats: chats.size };
+      let groupCount = 0;
+      for (const chat of chats.values()) {
+        if (
+          chat.type === 'group' ||
+          chat.type === 'supergroup' ||
+          (chat.type === 'unknown' && Number(chat.telegramId) < 0)
+        ) {
+          groupCount++;
+        }
+      }
+      return { users: users.size, groups: groupCount, chats: groupCount };
     },
   };
 }

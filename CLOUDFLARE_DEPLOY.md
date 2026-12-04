@@ -96,6 +96,7 @@ npx wrangler pages deploy dist --project-name=kurdistan-map-info
 - `TELEGRAM_BOT_TOKEN`: ئەو تۆکنەی لە `@BotFather` لە تێلیگرام وەرتگرتووە (وەک **Secret** زیادی بکە).
 - `TELEGRAM_WEBHOOK_SECRET`: وشەیەکی نهێنی هەڕەمەکی خۆت داینێ بۆ پاراستنی وێبهووکەکە (وەک **Secret** زیادی بکە).
 - `PUBLIC_SITE_URL`: ناونیشانی سەرەکی وێبسایتەکەت (بۆ نموونە `https://kurdistan-map-info.pages.dev`) تا دوگمەی «خوێندنەوەی تەواو» ڕاستەوخۆ وێبسایتەکەت بکاتەوە.
+- `OWNER_ID` (یان `Owner_id`): ژمارەی Telegram IDـی خاوەنی بۆت (دەتوانیت لە `@userinfobot` وەریبگریت) تا تەنیا خاوەنی بۆت بتوانێت بەشی ئامار و فەرمانی `/stats` ببینێت و بەکاری بهێنێت.
 
 **Web App و بنکەی زانیاریی Cloudflare D1 بۆ بۆت:**
 - دوگمەی Web App تەنها لە گفتوگۆی تایبەتی و بە ناونیشانی HTTPS دەردەکەوێت. دۆمەینی `PUBLIC_SITE_URL` لە `@BotFather` بە فەرمانی `/setdomain` تۆمار بکە.
