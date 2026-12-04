@@ -256,33 +256,62 @@ function resolveBackTargetString(backTarget, lang) {
   return `menu:${lang}`;
 }
 
-function buildTopicCaptionAndKeyboard(fact, lang, origin, extraMatches = [], backTarget = null) {
-  const isEn = lang === 'en';
-  const maxSummaryLen = fact.imageUrl ? 380 : 620;
-  const { summary } = buildTopicSummary(fact, lang, maxSummaryLen);
-  const directUrl = buildTopicWebsiteUrl(origin, fact.id, lang);
-  const resolvedBack = resolveBackTargetString(backTarget, lang);
+function richBlockquote(rawHtmlContent, expandable = false) {
+  if (!rawHtmlContent) return '';
+  return expandable
+    ? `<blockquote expandable>${rawHtmlContent}</blockquote>`
+    : `<blockquote>${rawHtmlContent}</blockquote>`;
+}
 
+function buildRichMetaLine(fact) {
   const metaParts = [];
   if (fact.eraName) metaParts.push(`🏛 <b>${escapeTelegramHtml(fact.eraName)}</b>`);
   if (fact.year) metaParts.push(`📅 ${escapeTelegramHtml(fact.year)}`);
   else if (fact.century) metaParts.push(`📅 ${escapeTelegramHtml(fact.century)}`);
   if (fact.region) metaParts.push(`📍 ${escapeTelegramHtml(fact.region)}`);
+  return metaParts.join(' · ');
+}
 
-  const lines = [`📌 <b>${escapeTelegramHtml(fact.name)}</b>`];
-  if (metaParts.length > 0) {
-    lines.push(metaParts.join(' · '));
+function buildTopicCaptionAndKeyboard(fact, lang, origin, extraMatches = [], backTarget = null, isPhotoCaption = false) {
+  const isEn = lang === 'en';
+  const directUrl = buildTopicWebsiteUrl(origin, fact.id, lang);
+  const resolvedBack = resolveBackTargetString(backTarget, lang);
+  const metaLine = buildRichMetaLine(fact);
+  const headerLines = [`📌 <b>${escapeTelegramHtml(fact.name)}</b>`];
+  if (metaLine) {
+    headerLines.push(metaLine);
   }
+
+  const maxSummaryLen = isPhotoCaption ? 340 : 680;
+  const { summary } = buildTopicSummary(fact, lang, maxSummaryLen);
+
+  let descBlock = '';
   if (fact.desc && fact.desc !== summary) {
-    lines.push(`<i>${escapeTelegramHtml(fact.desc)}</i>`);
-  }
-  if (summary) {
-    lines.push('', escapeTelegramHtml(summary));
+    const cleanDesc = fact.desc.length > 180 ? `${fact.desc.slice(0, 177)}...` : fact.desc;
+    descBlock = `<i>${escapeTelegramHtml(cleanDesc)}</i>`;
   }
 
-  let text = lines.join('\n');
-  if (fact.imageUrl && text.length > 980) {
-    text = `${text.slice(0, 975)}...`;
+  // Safely build summary blockquote without ever slicing inside an open HTML tag
+  const buildTextWithSummary = (rawSummary) => {
+    const bodyLines = [...headerLines];
+    if (descBlock) bodyLines.push(descBlock);
+    if (rawSummary) {
+      const expandable = !isPhotoCaption && rawSummary.length > 260;
+      bodyLines.push('', richBlockquote(escapeTelegramHtml(rawSummary), expandable));
+    }
+    bodyLines.push(
+      '',
+      `🔗 <a href="${escapeTelegramAttr(directUrl)}">${isEn ? 'Read full historical record' : 'خوێندنەوەی تەواوی بابەت لە وێبسایت'}</a>`
+    );
+    return bodyLines.join('\n');
+  };
+
+  let trimmedSummary = summary || '';
+  let text = buildTextWithSummary(trimmedSummary);
+  if (isPhotoCaption && text.length > 980 && trimmedSummary.length > 80) {
+    const excess = text.length - 960;
+    trimmedSummary = `${trimmedSummary.slice(0, Math.max(60, trimmedSummary.length - excess))}...`;
+    text = buildTextWithSummary(trimmedSummary);
   }
 
   const inlineKeyboard = [
@@ -370,19 +399,20 @@ async function sendTopicCardToChat(
   backTarget = null,
   editTarget = null
 ) {
+  const hasValidImageUrl = typeof fact.imageUrl === 'string' && /^https?:\/\//i.test(fact.imageUrl);
+  const willUseEditText = Boolean(editTarget && editTarget.isTextMessage && editTarget.messageId);
   const { text, inlineKeyboard } = buildTopicCaptionAndKeyboard(
     fact,
     lang,
     origin,
     extraMatches,
-    backTarget
+    backTarget,
+    hasValidImageUrl && !willUseEditText
   );
-
-  const hasValidImageUrl = typeof fact.imageUrl === 'string' && /^https?:\/\//i.test(fact.imageUrl);
 
   // Inside interactive CallbackQuery flows on text messages, use editMessageText
   // so every section and button stays responsive in-place on the same message.
-  if (editTarget && editTarget.isTextMessage && editTarget.messageId) {
+  if (willUseEditText) {
     const messageWithPreview = hasValidImageUrl
       ? `<a href="${escapeTelegramAttr(fact.imageUrl)}">&#8205;</a>${text}`
       : text;
@@ -423,11 +453,17 @@ async function sendTopicCardToChat(
 async function sendBilingualHome(botToken, chatId, origin, editTarget = null) {
   const text = [
     '🗺 <b>Kurdistan Historical Map Bot</b>',
-    '<b>بۆتی نەخشەی مێژوویی کوردستان</b>',
+    '<i>بۆتی نەخشەی مێژوویی کوردستان</i>',
     '',
-    'Welcome! Choose your language below to explore Kurdish history, principalities, leaders, and historical sites.',
+    richBlockquote(
+      '<b>🇬🇧 English</b>\nWelcome! Explore Kurdish principalities, ancient civilizations, historical leaders, castles, and battles.'
+    ),
     '',
-    'بەخێربێیت! لە خوارەوە زمانێک هەڵبژێرە بۆ گەڕان بەدوای مێژوو، میرنشینەکان، سەرکردە و شوێنەوارەکانی کوردستاندا.',
+    richBlockquote(
+      '<b>☀️ کوردی (سۆرانی)</b>\nبەخێربێیت! لە ڕێگەی ئەم بۆتەوە بگەڕێ بەدوای مێژوو، میرنشینەکان، کەسایەتی، قەڵا و شوێنەوارەکانی کوردستاندا.'
+    ),
+    '',
+    '👇 <i>Choose your language below · لە خوارەوە زمانێک هەڵبژێرە:</i>',
   ].join('\n');
 
   const inlineKeyboard = [
@@ -463,17 +499,23 @@ async function sendLanguageMenu(botToken, chatId, lang, origin, editTarget = nul
   const text = isEn
     ? [
         '🗺 <b>Kurdistan Historical Map Bot</b>',
+        '<i>Interactive Historical Encyclopedia</i>',
         '',
-        'Write the name of any Kurdish principality, historical figure, ancient site, city, or battle (e.g. <code>Baban</code>, <code>Ardalan</code>, <code>Shanidar</code>, <code>Saladin</code>).',
+        richBlockquote(
+          '🔎 <b>Quick Search</b>\nType any name, principality, ancient site, city, or battle:\n<code>Baban</code> · <code>Ardalan</code> · <code>Shanidar</code> · <code>Saladin</code>'
+        ),
         '',
-        'Or use the buttons below to browse sections:',
+        '👇 <i>Or open a section using the buttons below:</i>',
       ].join('\n')
     : [
         '🗺 <b>بۆتی نەخشەی مێژوویی کوردستان</b>',
+        '<i>ئێنسایکلۆپیدیای کارلێکەری مێژوویی</i>',
         '',
-        'ناوی هەر میرنشین، کەسایەتی، شوێنەوار، شار یان ڕووداوێکی مێژوویی بنووسە (بۆ نموونە: <code>بابان</code>، <code>ئەردەڵان</code>، <code>شانەدەر</code>، <code>قازی محەمەد</code>).',
+        richBlockquote(
+          '🔎 <b>گەڕانی خێرا</b>\nناوی هەر میرنشین، کەسایەتی، شوێنەوار، شار یان ڕووداوێک بنووسە:\n<code>بابان</code> · <code>ئەردەڵان</code> · <code>شانەدەر</code> · <code>قازی محەمەد</code>'
+        ),
         '',
-        'یان بەشەکانی خوارەوە بەکاربهێنە:',
+        '👇 <i>یان لە بەشەکانی خوارەوە یەکێک هەڵبژێرە:</i>',
       ].join('\n');
 
   const inlineKeyboard = [
@@ -640,9 +682,27 @@ async function sendRichHelpMenu(botToken, chatId, lang, editTarget = null, secti
   const text =
     safeSection === 'home'
       ? isEn
-        ? '<b>📖 Kurdistan Historical Map Bot — Help</b>\n\nChoose a section below to explore how to search, browse topics, and use bot commands:'
-        : '<b>📖 بۆتی نەخشەی مێژوویی کوردستان — ڕێنمایی</b>\n\nبەشێک هەڵبژێرە بۆ زانینی شێوازی گەڕان، بینینی بابەتەکان و بەکارهێنانی فەرمانەکان:'
-      : `<b>${sections[safeSection].title}</b>\n\n${sections[safeSection].body}`;
+        ? [
+            '📖 <b>Kurdistan Historical Map Bot — Help</b>',
+            '<i>Interactive Guide &amp; Sections</i>',
+            '',
+            richBlockquote(
+              'Choose any topic below to view tips, commands, or jump straight to browsing historical entries.'
+            ),
+          ].join('\n')
+        : [
+            '📖 <b>بۆتی نەخشەی مێژوویی کوردستان — ڕێنمایی</b>',
+            '<i>ڕێبەری کارلێکەر و بەشەکان</i>',
+            '',
+            richBlockquote(
+              'بەشێک لە خوارەوە هەڵبژێرە بۆ زانینی شێوازی گەڕان، بینینی پۆلێنەکان و فەرمانەکانی بۆت.'
+            ),
+          ].join('\n')
+      : [
+          `<b>${sections[safeSection].title}</b>`,
+          '',
+          richBlockquote(sections[safeSection].body),
+        ].join('\n');
 
   return sendOrEditMessage(botToken, chatId, text, buttons, editTarget, {
     disable_web_page_preview: true,
@@ -651,11 +711,13 @@ async function sendRichHelpMenu(botToken, chatId, lang, editTarget = null, secti
 
 async function sendLanguageSelector(botToken, chatId, editTarget = null, currentLang = 'ckb', originScreen = 'menu') {
   const isEn = currentLang === 'en';
+  const activeBadge = currentLang === 'en' ? '🇬🇧 English' : '☀️ کوردی (سۆرانی)';
   const text = [
-    '🌍 <b>Choose Language / زمان هەڵبژێرە</b>',
+    '🌍 <b>Language Settings / ڕێکخستنی زمان</b>',
     '',
-    'Select your preferred language below:',
-    'زمانی دڵخوازی خۆت لە خوارەوە هەڵبژێرە:',
+    richBlockquote(`<b>Active / زمانی ئێستا:</b> ${activeBadge}`),
+    '',
+    '👇 <i>Select your preferred language · زمانێک هەڵبژێرە:</i>',
   ].join('\n');
   const backTarget = originScreen === 'help' ? `help:${currentLang}:home` : `menu:${currentLang}`;
   const buttons = [
@@ -716,8 +778,18 @@ async function sendStatsMessage(botToken, chatId, lang, store, editTarget = null
     botToken,
     chatId,
     isEn
-      ? `📊 <b>Bot statistics</b>\n\n👤 Users: <b>${stats.users}</b>\n💬 Chats: <b>${stats.chats}</b>`
-      : `📊 <b>ئاماری بۆت</b>\n\n👤 بەکارهێنەران: <b>${stats.users}</b>\n💬 گفتوگۆکان: <b>${stats.chats}</b>`,
+      ? [
+          '📊 <b>Bot Live Statistics</b>',
+          '<i>Cloudflare D1 Storage</i>',
+          '',
+          richBlockquote(`👤 Users: <b>${stats.users}</b>\n💬 Chats: <b>${stats.chats}</b>`),
+        ].join('\n')
+      : [
+          '📊 <b>ئاماری زیندووی بۆت</b>',
+          '<i>بنکەی زانیاریی Cloudflare D1</i>',
+          '',
+          richBlockquote(`👤 بەکارهێنەران: <b>${stats.users}</b>\n💬 گفتوگۆکان: <b>${stats.chats}</b>`),
+        ].join('\n'),
     navKeyboard,
     editTarget,
     { disable_web_page_preview: true }
@@ -742,16 +814,24 @@ async function sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarge
     return sendLanguageMenu(botToken, chatId, lang, origin, editTarget);
   }
 
+  const allCategory = categories.find((c) => c.id === 'all');
+  const totalCount = allCategory?.count || 0;
   const text = isEn
     ? [
-        '📚 <b>Topics List & Categories</b>',
+        '📚 <b>Topics List &amp; Categories</b>',
+        '<i>Browse the historical archive</i>',
         '',
-        'Choose a category below to browse all topics inside it:',
+        richBlockquote(
+          `📂 Categories: <b>${categories.length}</b> · 📌 Topics: <b>${totalCount}</b>\nTap any category below to view its topics:`
+        ),
       ].join('\n')
     : [
         '📚 <b>لیستی بابەتەکان بەپێی پۆلێن</b>',
+        '<i>گەڕان بەناو ئەرشیفی مێژووییدا</i>',
         '',
-        'پۆلێنێک هەڵبژێرە بۆ بینینی تەواوی بابەتەکانی ناوی:',
+        richBlockquote(
+          `📂 پۆلێنەکان: <b>${categories.length}</b> · 📌 بابەتەکان: <b>${totalCount}</b>\nپۆلێنێک هەڵبژێرە بۆ بینینی بابەتەکانی ناوی:`
+        ),
       ].join('\n');
 
   const buttons = categories.map((cat) => {
@@ -799,11 +879,14 @@ async function sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origi
 
   const lines = [
     `${category.icon || '📂'} <b>${escapeTelegramHtml(category.name)}</b>`,
-    isEn
-      ? `Page <b>${currentPage + 1}</b> of <b>${totalPages}</b> · Total: <b>${totalItems}</b> topics`
-      : `لاپەڕە <b>${currentPage + 1}</b> لە <b>${totalPages}</b> · کۆی گشتی: <b>${totalItems}</b> بابەت`,
     '',
-    isEn ? 'Tap any topic below to read its summary:' : 'هەر بابەتێک دابگریت پوختەکەیت بۆ دەهێنێتەوە:',
+    richBlockquote(
+      isEn
+        ? `📄 Page <b>${currentPage + 1}</b> of <b>${totalPages}</b> · 📌 Total: <b>${totalItems}</b> topics`
+        : `📄 لاپەڕە <b>${currentPage + 1}</b> لە <b>${totalPages}</b> · 📌 کۆی گشتی: <b>${totalItems}</b> بابەت`
+    ),
+    '',
+    isEn ? '👇 <i>Tap any topic below to read its rich summary card:</i>' : '👇 <i>هەر بابەتێک دابگریت کارتی پوختەکەیت بۆ دەکاتەوە:</i>',
   ];
 
   const safeCatId = String(category.id || 'all').slice(0, 26);
@@ -879,14 +962,18 @@ async function handleQueryTextForChat(
   if (items.length === 0) {
     const noResultText = isEn
       ? [
-          `🔍 No topic found for <b>${escapeTelegramHtml(queryText)}</b>.`,
+          `🔍 <b>No exact match for "${escapeTelegramHtml(queryText)}"</b>`,
           '',
-          'Try a shorter keyword or choose one of the options below:',
+          richBlockquote(
+            'Try a shorter keyword such as <code>Baban</code>, <code>Shanidar</code>, or <code>Ardalan</code>, or browse categories below.'
+          ),
         ].join('\n')
       : [
-          `🔍 هیچ بابەتێک بۆ <b>«${escapeTelegramHtml(queryText)}»</b> نەدۆزرایەوە.`,
+          `🔍 <b>هیچ بابەتێک بۆ «${escapeTelegramHtml(queryText)}» نەدۆزرایەوە</b>`,
           '',
-          'وشەیەکی سادەتر بنووسە (بۆ نموونە: <code>بابان</code> یان <code>شانەدەر</code>) یان لە خوارەوە یەکێک هەڵبژێرە:',
+          richBlockquote(
+            'وشەیەکی سادەتر بنووسە وەک <code>بابان</code>، <code>شانەدەر</code> یان <code>ئەردەڵان</code>، یان لە خوارەوە یەکێک هەڵبژێرە.'
+          ),
         ].join('\n');
 
     return sendOrEditMessage(
@@ -930,17 +1017,11 @@ async function handleQueryTextForChat(
     );
   }
 
-  const lines = [
-    isEn
-      ? `🔎 Found <b>${searchResult.totalMatches}</b> matching topics for <b>"${escapeTelegramHtml(queryText)}"</b>. Choose one to read its summary:`
-      : `🔎 بۆ <b>«${escapeTelegramHtml(queryText)}»</b> چەند بابەتێک دۆزرانەوە (${searchResult.totalMatches}). یەکێکیان هەڵبژێرە بۆ بینینی پوختەکەی:`,
-    '',
-  ];
-
+  const resultRows = [];
   const buttons = [];
   items.forEach((item, idx) => {
-    const yearTag = item.year || item.century ? ` (${escapeTelegramHtml(item.year || item.century)})` : '';
-    lines.push(`${idx + 1}. <b>${escapeTelegramHtml(item.name)}</b>${yearTag}`);
+    const yearTag = item.year || item.century ? ` <i>(${escapeTelegramHtml(item.year || item.century)})</i>` : '';
+    resultRows.push(`${idx + 1}. <b>${escapeTelegramHtml(item.name)}</b>${yearTag}`);
     const label = item.name.length > 42 ? `${item.name.slice(0, 40)}…` : item.name;
     buttons.push([
       {
@@ -952,6 +1033,16 @@ async function handleQueryTextForChat(
       },
     ]);
   });
+
+  const lines = [
+    isEn
+      ? `🔎 <b>Search Results for "${escapeTelegramHtml(queryText)}"</b> (${searchResult.totalMatches})`
+      : `🔎 <b>ئەنجامی گەڕان بۆ «${escapeTelegramHtml(queryText)}»</b> (${searchResult.totalMatches})`,
+    '',
+    richBlockquote(resultRows.join('\n')),
+    '',
+    isEn ? '👇 <i>Choose a topic below to open its full card:</i>' : '👇 <i>یەکێک لە خوارەوە هەڵبژێرە بۆ بینینی کارتی بابەتەکە:</i>',
+  ];
 
   buttons.push([
     {
@@ -975,13 +1066,11 @@ async function handleLatestForChat(botToken, chatId, lang, origin, env, editTarg
   if (!latest.length) {
     return sendLanguageMenu(botToken, chatId, lang, origin, editTarget);
   }
-  const lines = [
-    isEn ? '🆕 <b>Latest Topics in the Encyclopedia:</b>' : '🆕 <b>نوێترین بابەتەکانی ناو وێبسایت:</b>',
-    '',
-  ];
+  const latestRows = [];
   const buttons = [];
   latest.forEach((item, idx) => {
-    lines.push(`${idx + 1}. <b>${escapeTelegramHtml(item.name)}</b>`);
+    const yearTag = item.year || item.century ? ` <i>(${escapeTelegramHtml(item.year || item.century)})</i>` : '';
+    latestRows.push(`${idx + 1}. <b>${escapeTelegramHtml(item.name)}</b>${yearTag}`);
     const label = item.name.length > 42 ? `${item.name.slice(0, 40)}…` : item.name;
     buttons.push([
       {
@@ -990,6 +1079,15 @@ async function handleLatestForChat(botToken, chatId, lang, origin, env, editTarg
       },
     ]);
   });
+
+  const lines = [
+    isEn ? '🆕 <b>Latest Historical Topics</b>' : '🆕 <b>نوێترین بابەتە مێژووییەکان</b>',
+    '',
+    richBlockquote(latestRows.join('\n')),
+    '',
+    isEn ? '👇 <i>Tap any entry below to read it:</i>' : '👇 <i>هەر بابەتێک دابگریت پوختەکەیت بۆ دەکاتەوە:</i>',
+  ];
+
   buttons.push([
     {
       text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
@@ -1068,13 +1166,12 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
         const isEn = lang === 'en';
         const { summary } = buildTopicSummary(fact, lang, 450);
         const directUrl = buildTopicWebsiteUrl(origin, fact.id, lang);
+        const metaLine = buildRichMetaLine(fact);
         const msgLines = [`📌 <b>${escapeTelegramHtml(fact.name)}</b>`];
-        if (fact.eraName || fact.year || fact.century) {
-          msgLines.push(
-            `🏛 ${escapeTelegramHtml([fact.eraName, fact.year || fact.century].filter(Boolean).join(' · '))}`
-          );
+        if (metaLine) {
+          msgLines.push(metaLine);
         }
-        if (summary) msgLines.push('', escapeTelegramHtml(summary));
+        if (summary) msgLines.push('', richBlockquote(escapeTelegramHtml(summary)));
 
         const article = {
           type: 'article',
