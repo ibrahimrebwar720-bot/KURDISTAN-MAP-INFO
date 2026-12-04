@@ -11,7 +11,7 @@ import {
   handleTelegramSetupRequest,
   handleTelegramStatusRequest,
 } from './functions/_telegramBot.js';
-import { createTelegramMongoStore } from './functions/_telegramMongoNode.js';
+import { createMemoryTelegramStore } from './functions/_telegramD1Store.js';
 
 function parseCliArg(flag: string): string | undefined {
   const args = process.argv.slice(2);
@@ -303,10 +303,7 @@ interface TranslateFactRequestBody {
 
 async function startServer() {
   const app = express();
-  const telegramStore = createTelegramMongoStore(
-    process.env.MONGODB_URI,
-    process.env.MONGODB_DATABASE || 'kurdistan_telegram'
-  );
+  const telegramStore = createMemoryTelegramStore();
   const telegramEnv = Object.assign({}, process.env, { TELEGRAM_STORE: telegramStore });
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));

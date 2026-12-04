@@ -9,6 +9,7 @@ import {
   getTopicsByCategoryPage,
   searchEncyclopedia,
 } from './_encyclopediaSearch.js';
+import { createTelegramD1Store } from './_telegramD1Store.js';
 
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
@@ -690,8 +691,8 @@ async function sendStatsMessage(botToken, chatId, lang, store, editTarget = null
       botToken,
       chatId,
       isEn
-        ? '📊 MongoDB statistics are unavailable. Configure MONGODB_URI on the Node server.'
-        : '📊 ئاماری MongoDB بەردەست نییە. گۆڕاوی MONGODB_URI لەسەر سێرڤەری Node ڕێکبخە.',
+        ? '📊 Cloudflare D1 database is not bound yet. Add a D1 binding named <code>DB</code> in Worker Settings -> Bindings.'
+        : '📊 بنکەی زانیاریی Cloudflare D1 هێشتا نەبەستراوەتەوە. لە ڕێکخستنەکانی Worker -> Bindings بەستەری D1 بە ناوی <code>DB</code> زیاد بکە.',
       navKeyboard,
       editTarget,
       { disable_web_page_preview: true }
@@ -705,7 +706,7 @@ async function sendStatsMessage(botToken, chatId, lang, store, editTarget = null
     return sendOrEditMessage(
       botToken,
       chatId,
-      isEn ? '📊 MongoDB is currently unavailable.' : '📊 MongoDB لە ئێستادا بەردەست نییە.',
+      isEn ? '📊 Cloudflare D1 is currently unavailable.' : '📊 بنکەی زانیاریی Cloudflare D1 لە ئێستادا بەردەست نییە.',
       navKeyboard,
       editTarget,
       { disable_web_page_preview: true }
@@ -1038,7 +1039,9 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
   }
 
   const origin = resolveSiteOrigin(request, env);
-  const store = env.TELEGRAM_STORE;
+  const store =
+    env.TELEGRAM_STORE ||
+    createTelegramD1Store(env.DB || env.TELEGRAM_DB || env.D1_DB);
   try {
     await store?.recordUpdate?.(update);
   } catch (error) {
