@@ -1690,6 +1690,98 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
         return jsonResponse({ ok: true });
       }
 
+      if (command === '/setcode' || command === '/resetcode') {
+        if (!ownerAccess) {
+          await sendOwnerOnlyDeniedMessage(botToken, chatId, savedLang);
+          return jsonResponse({ ok: true });
+        }
+        if (message.chat.type !== 'private') {
+          await callTelegramApi(botToken, 'sendMessage', {
+            chat_id: chatId,
+            parse_mode: 'HTML',
+            text:
+              savedLang === 'en'
+                ? '⚠️ For security, please use <code>/setcode</code> or <code>/resetcode</code> only in a private chat with the bot.'
+                : '⚠️ بۆ پاراستنی ئاسایش، تکایە فەرمانی <code>/setcode</code> یان <code>/resetcode</code> تەنها لە چاتی تایبەتی لەگەڵ بۆت بەکاربهێنە.',
+          });
+          return jsonResponse({ ok: true });
+        }
+
+        const rawNewCode = text.replace(/^\/(?:setcode|resetcode)(?:@\w+)?/i, '').trim();
+        const normalizedCode = normalizePasscodeDigits(rawNewCode);
+        const envPasscode = String(env.ADMIN_PASSCODE || '').trim();
+
+        if (!normalizedCode && command === '/resetcode') {
+          if (store?.clearAdminPasscode) {
+            await store.clearAdminPasscode();
+          }
+          await callTelegramApi(botToken, 'sendMessage', {
+            chat_id: chatId,
+            parse_mode: 'HTML',
+            text:
+              savedLang === 'en'
+                ? `✅ Saved broadcast passcode cleared.${
+                    envPasscode
+                      ? '\n\n⚠️ Note: <code>ADMIN_PASSCODE</code> is currently set in Cloudflare Secrets and takes priority until removed or updated there.'
+                      : '\n\nYou can now set a fresh passcode directly from the website.'
+                  }`
+                : `✅ کۆدی پێشووی ناردن سڕایەوە.${
+                    envPasscode
+                      ? '\n\n⚠️ تێبینی: کۆدی <code>ADMIN_PASSCODE</code> لە Cloudflare Secrets دانراوە و ئەوە کار دەکات تا لەوێ نەیسڕیتەوە یان نەیگۆڕیت.'
+                      : '\n\nئێستا دەتوانیت لە ناو وێبسایتەوە کۆدێکی نوێ دیاری بکەیت.'
+                  }`,
+          });
+          return jsonResponse({ ok: true });
+        }
+
+        if (normalizedCode.length < 4 || normalizedCode.length > 128) {
+          await callTelegramApi(botToken, 'sendMessage', {
+            chat_id: chatId,
+            parse_mode: 'HTML',
+            text:
+              savedLang === 'en'
+                ? 'ℹ️ Usage: <code>/setcode YOUR_CODE</code> (4–128 chars) or <code>/resetcode</code> to clear.'
+                : 'ℹ️ شێوازی بەکارهێنان:\n<code>/setcode کۆدی_نوێ</code> (بەلایەنی کەم ٤ پیت یان ژمارە)\nیان <code>/resetcode</code> بۆ سڕینەوەی کۆدە کۆنەکە.',
+          });
+          return jsonResponse({ ok: true });
+        }
+
+        if (!store?.setAdminPasscode) {
+          await callTelegramApi(botToken, 'sendMessage', {
+            chat_id: chatId,
+            text:
+              savedLang === 'en'
+                ? '❌ D1 database binding is not available.'
+                : '❌ بنکەی داتای D1 بەستراوە نییە.',
+          });
+          return jsonResponse({ ok: true });
+        }
+
+        const saltBytes = new Uint8Array(16);
+        crypto.getRandomValues(saltBytes);
+        const saltHex = toHex(saltBytes);
+        const hash = await derivePasscodeHash(normalizedCode, saltHex);
+        await store.setAdminPasscode(saltHex, hash);
+
+        await callTelegramApi(botToken, 'sendMessage', {
+          chat_id: chatId,
+          parse_mode: 'HTML',
+          text:
+            savedLang === 'en'
+              ? `✅ Broadcast passcode updated successfully.${
+                  envPasscode
+                    ? '\n\n⚠️ Note: <code>ADMIN_PASSCODE</code> in Cloudflare environment variables overrides this until removed.'
+                    : ''
+                }`
+              : `✅ کۆدی ناردن بە سەرکەوتوویی نوێ کرایەوە.${
+                  envPasscode
+                    ? '\n\n⚠️ تێبینی: <code>ADMIN_PASSCODE</code> لە ڕێکخستنەکانی Cloudflare دانراوە و ئەو باڵادەستە تا لەوێ نەیگۆڕیت.'
+                    : ''
+                }`,
+        });
+        return jsonResponse({ ok: true });
+      }
+
       if (command === '/random') {
         const fact = await getRandomTopic({ lang: savedLang, env });
         if (fact) {
@@ -2002,10 +2094,17 @@ function isSameOriginWriteAllowed(request) {
   }
 }
 
+function normalizePasscodeDigits(value) {
+  return String(value || '')
+    .trim()
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
 /**
- * Admin Broadcast Auth Status & Passcode Verification/Claim:
+ * Admin Broadcast Auth Status & Passcode Verification/Claim/Reset:
  * GET  /api/telegram/broadcast-auth
- * POST /api/telegram/broadcast-auth { passcode, action?: 'login' | 'claim' }
+ * POST /api/telegram/broadcast-auth { passcode, action?: 'login' | 'claim' | 'reset', recoverySecret?: string }
  */
 export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
   if (!isSameOriginWriteAllowed(request)) {
@@ -2014,6 +2113,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
 
   const store = getTelegramStoreFromEnv(env);
   const envPasscode = String(env.ADMIN_PASSCODE || '').trim();
+  const normalizedEnvPasscode = normalizePasscodeDigits(envPasscode);
   const botConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || '').trim());
 
   if (request.method === 'GET') {
@@ -2038,19 +2138,83 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
     return jsonResponse({ ok: false, error: 'Invalid JSON body.' }, 400);
   }
 
-  const passcode = typeof body?.passcode === 'string' ? body.passcode.trim() : '';
-  const action = body?.action === 'claim' ? 'claim' : 'login';
+  const rawPasscode = typeof body?.passcode === 'string' ? body.passcode.trim() : '';
+  const normalizedPasscode = normalizePasscodeDigits(rawPasscode);
+  const action =
+    body?.action === 'claim' ? 'claim' : body?.action === 'reset' ? 'reset' : 'login';
 
-  if (passcode.length < 4 || passcode.length > 128) {
+  if (normalizedPasscode.length < 4 || normalizedPasscode.length > 128) {
     return jsonResponse(
       { ok: false, error: 'Passcode must be between 4 and 128 characters.' },
       400
     );
   }
 
+  if (action === 'reset') {
+    if (envPasscode) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'ENV_PASSCODE_LOCKED',
+          error:
+            'ADMIN_PASSCODE is set in Cloudflare environment variables. Update or remove ADMIN_PASSCODE in Cloudflare Settings.',
+        },
+        409
+      );
+    }
+
+    if (!store?.setAdminPasscode) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'STORE_UNAVAILABLE',
+          error: 'Cloudflare D1 binding (DB) is required to reset the passcode.',
+        },
+        500
+      );
+    }
+
+    const recoverySecret =
+      typeof body?.recoverySecret === 'string' ? body.recoverySecret.trim() : '';
+    const botTokenSecret = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+    const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+
+    const recoveryValid = Boolean(
+      recoverySecret &&
+        ((webhookSecret && timingSafeEqualString(recoverySecret, webhookSecret)) ||
+          (botTokenSecret && timingSafeEqualString(recoverySecret, botTokenSecret)))
+    );
+
+    if (!recoveryValid) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'INVALID_RECOVERY_SECRET',
+          error: 'Invalid Telegram Bot Token or Webhook Secret.',
+        },
+        401
+      );
+    }
+
+    const saltBytes = new Uint8Array(16);
+    crypto.getRandomValues(saltBytes);
+    const saltHex = toHex(saltBytes);
+    const hash = await derivePasscodeHash(normalizedPasscode, saltHex);
+    await store.setAdminPasscode(saltHex, hash);
+    const token = await createAdminBearerToken(env);
+    return jsonResponse({ ok: true, mode: 'claimed', token });
+  }
+
   if (envPasscode) {
-    if (!timingSafeEqualString(passcode, envPasscode)) {
-      return jsonResponse({ ok: false, error: 'Invalid admin passcode.' }, 401);
+    const matchesEnv =
+      timingSafeEqualString(rawPasscode, envPasscode) ||
+      (normalizedPasscode !== rawPasscode &&
+        timingSafeEqualString(normalizedPasscode, normalizedEnvPasscode));
+    if (!matchesEnv) {
+      return jsonResponse(
+        { ok: false, code: 'INVALID_PASSCODE', mode: 'env', error: 'Invalid admin passcode.' },
+        401
+      );
     }
     const token = await createAdminBearerToken(env);
     return jsonResponse({ ok: true, mode: 'env', token });
@@ -2082,7 +2246,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
     const saltBytes = new Uint8Array(16);
     crypto.getRandomValues(saltBytes);
     const saltHex = toHex(saltBytes);
-    const hash = await derivePasscodeHash(passcode, saltHex);
+    const hash = await derivePasscodeHash(normalizedPasscode, saltHex);
     const claimed = await store.claimAdminPasscode(saltHex, hash);
     if (!claimed) {
       return jsonResponse(
@@ -2098,9 +2262,17 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
     return jsonResponse({ ok: true, mode: 'claimed', token });
   }
 
-  const candidateHash = await derivePasscodeHash(passcode, existingRecord.salt);
-  if (!timingSafeEqualString(candidateHash, existingRecord.passcodeHash)) {
-    return jsonResponse({ ok: false, error: 'Invalid admin passcode.' }, 401);
+  const candidateHash = await derivePasscodeHash(rawPasscode, existingRecord.salt);
+  let validHash = timingSafeEqualString(candidateHash, existingRecord.passcodeHash);
+  if (!validHash && normalizedPasscode !== rawPasscode) {
+    const normalizedHash = await derivePasscodeHash(normalizedPasscode, existingRecord.salt);
+    validHash = timingSafeEqualString(normalizedHash, existingRecord.passcodeHash);
+  }
+  if (!validHash) {
+    return jsonResponse(
+      { ok: false, code: 'INVALID_PASSCODE', mode: 'claimed', error: 'Invalid admin passcode.' },
+      401
+    );
   }
 
   const token = await createAdminBearerToken(env);

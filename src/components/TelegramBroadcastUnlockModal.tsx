@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Send, Lock, X, Loader2, CheckCircle2, AlertCircle, ShieldCheck } from 'lucide-react';
+import {
+  Send,
+  Lock,
+  X,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  ShieldCheck,
+  KeyRound,
+  RotateCcw,
+} from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import {
@@ -7,6 +17,7 @@ import {
   broadcastNewTopicToTelegram,
   BroadcastTopicResult,
   fetchBroadcastAuthStatus,
+  resetBroadcastPasscode,
 } from '../services/telegramBroadcastService';
 
 interface Props {
@@ -37,6 +48,9 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
   const [mode, setMode] = useState<'env' | 'claimed' | 'unclaimed'>('claimed');
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [passcode, setPasscode] = useState('');
+  const [isResetView, setIsResetView] = useState(false);
+  const [recoverySecret, setRecoverySecret] = useState('');
+  const [newPasscode, setNewPasscode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successInfo, setSuccessInfo] = useState<string | null>(null);
@@ -45,6 +59,9 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
     if (!isOpen) return;
     let active = true;
     setPasscode('');
+    setRecoverySecret('');
+    setNewPasscode('');
+    setIsResetView(false);
     setError(null);
     setSuccessInfo(null);
     setLoadingStatus(true);
@@ -73,6 +90,78 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (isResetView) {
+      if (mode === 'env') {
+        setError(
+          isEn
+            ? 'ADMIN_PASSCODE is currently locked by Cloudflare Variables & Secrets. Edit or remove it in your Cloudflare Worker settings.'
+            : 'کۆدی ADMIN_PASSCODE لە ڕێکخستنەکانی Cloudflare Secrets دانراوە. لەوێ بیگۆڕە یان بیسڕەوە تا بتوانیت لێرەوە دایبنێیت.'
+        );
+        return;
+      }
+
+      if (!recoverySecret.trim()) {
+        setError(
+          isEn
+            ? 'Please enter your Telegram Bot Token or Webhook Secret.'
+            : 'تکایە تۆکنی بۆتی تێلیگرام (Bot Token) یان کۆدی Webhook بنووسە.'
+        );
+        return;
+      }
+
+      if (newPasscode.trim().length < 4) {
+        setError(
+          isEn
+            ? 'Please enter at least 4 characters for the new passcode.'
+            : 'کۆدی نوێ دەبێت بە لایەنی کەم ٤ پیت یان ژمارە بێت.'
+        );
+        return;
+      }
+
+      setSubmitting(true);
+      setError(null);
+      try {
+        await resetBroadcastPasscode(recoverySecret, newPasscode);
+        const result = await broadcastNewTopicToTelegram(
+          factId,
+          factLang,
+          force,
+          broadcastKind
+        );
+        setSuccessInfo(
+          isEn
+            ? `Passcode updated & sent to ${result.sentUsers} user(s) and ${result.sentGroups} group(s).`
+            : `کۆدە نوێکە جێگیر کرا و بۆ ${result.sentUsers} بەکارهێنەر و ${result.sentGroups} گرووپ نێردرا.`
+        );
+        setTimeout(() => {
+          onBroadcastSuccess(result);
+          onClose();
+        }, 650);
+      } catch (err) {
+        const errWithCode = err as Error & { code?: string };
+        if (errWithCode?.code === 'INVALID_RECOVERY_SECRET') {
+          setError(
+            isEn
+              ? 'Invalid Telegram Bot Token or Webhook Secret.'
+              : 'تۆکنی بۆت یان کۆدی Webhook هەڵەیە.'
+          );
+        } else if (errWithCode?.code === 'ENV_PASSCODE_LOCKED') {
+          setMode('env');
+          setError(
+            isEn
+              ? 'ADMIN_PASSCODE is set in Cloudflare environment variables. Update it there.'
+              : 'کۆدی ADMIN_PASSCODE لە ڕێکخستنەکانی Cloudflare دانراوە و دەبێت لەوێ بگۆڕدرێت.'
+          );
+        } else {
+          setError(err instanceof Error ? err.message : 'Failed to reset passcode.');
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const trimmed = passcode.trim();
     if (trimmed.length < 4) {
       setError(
@@ -103,13 +192,22 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
         onClose();
       }, 650);
     } catch (err) {
-      const errWithCode = err as Error & { code?: string };
+      const errWithCode = err as Error & { code?: string; status?: number; mode?: 'env' | 'claimed' };
+      if (errWithCode?.mode) {
+        setMode(errWithCode.mode);
+      }
       if (errWithCode?.code === 'ADMIN_UNCLAIMED') {
         setMode('unclaimed');
         setError(
           isEn
             ? 'No server broadcast passcode is set yet. Choose one now to activate Telegram broadcasts.'
             : 'هێشتا کۆدی سێرڤەر دانەنراوە. ئێستا کۆدێک دیاری بکە بۆ چالاککردنی ناردنی ئۆتۆماتیکی.'
+        );
+      } else if (errWithCode?.code === 'INVALID_PASSCODE' || errWithCode?.status === 401) {
+        setError(
+          isEn
+            ? 'Incorrect broadcast passcode. Double-check it or reset it below.'
+            : 'کۆدی ناردن هەڵەیە! تکایە دڵنیابە یان لە خوارەوە کۆدەکە بگۆڕە.'
         );
       } else {
         setError(err instanceof Error ? err.message : 'Failed to unlock and send broadcast.');
@@ -156,11 +254,21 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
                 : 'bg-sky-50 border-sky-300 text-sky-700'
             }`}
           >
-            {isClaimMode ? <ShieldCheck className="w-5 h-5" /> : <Send className="w-5 h-5" />}
+            {isResetView ? (
+              <RotateCcw className="w-5 h-5" />
+            ) : isClaimMode ? (
+              <ShieldCheck className="w-5 h-5" />
+            ) : (
+              <Send className="w-5 h-5" />
+            )}
           </div>
           <div className="min-w-0 pe-6">
             <h3 className="text-sm font-extrabold">
-              {isClaimMode
+              {isResetView
+                ? isEn
+                  ? 'Reset Broadcast Passcode'
+                  : 'گۆڕین و دانانەوەی کۆدی ناردن'
+                : isClaimMode
                 ? isEn
                   ? 'Set Telegram Broadcast Passcode'
                   : 'دانانی کۆدی ناردن بۆ بۆتی تێلیگرام'
@@ -173,7 +281,15 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
                 : 'ناردنی بابەتە نوێکە بۆ بۆتی تێلیگرام'}
             </h3>
             <p className={`text-xs mt-1 leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-              {isClaimMode
+              {isResetView
+                ? mode === 'env'
+                  ? isEn
+                    ? 'Your broadcast passcode is currently managed by the ADMIN_PASSCODE secret in Cloudflare Worker Settings.'
+                    : 'ئێستا کۆدی ناردن لە ڕێگەی ADMIN_PASSCODE لە ڕێکخستنەکانی Cloudflare Secrets بەڕێوەدەبرێت؛ لەوێ دەتوانیت بیگۆڕیت یان بیسڕیتەوە.'
+                  : isEn
+                  ? 'Verify ownership with your Telegram Bot Token (or Webhook Secret) to set a new passcode, or send /setcode NEW_CODE privately to your bot on Telegram.'
+                  : 'تۆکنی بۆتی تێلیگرام (TELEGRAM_BOT_TOKEN) یان کۆدی Webhook بنووسە بۆ دانانی کۆدێکی نوێ، یان لە ناو تێلیگرام فەرمانی /setcode بنێرە بۆ بۆتەکەت.'
+                : isClaimMode
                 ? isEn
                   ? `First-time setup: set a server passcode so "${factName}" and future topics broadcast directly to Telegram users.`
                   : `تەنها یەک جار کۆدێکی نهێنی بۆ سێرڤەر دیاری بکە تا «${factName}» و بابەتە هەڵبژێردراوەکان ڕاستەوخۆ بۆ بەکارهێنەران بڕۆن.`
@@ -191,29 +307,69 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-3">
-            <div className="relative">
-              <input
-                type="password"
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                autoFocus
-                placeholder={
-                  isClaimMode
-                    ? isEn
-                      ? 'Choose a passcode (e.g. your PIN)...'
-                      : 'کۆدێک هەڵبژێرە (بۆ نموونە کۆدی ئەدمین)...'
-                    : isEn
-                    ? 'Enter broadcast passcode...'
-                    : 'کۆدی ناردن بنووسە...'
-                }
-                className={`w-full h-11 ps-3 pe-10 rounded-xl border text-sm font-medium focus:outline-none ${
-                  isDark
-                    ? 'bg-[#070b14] border-sky-400/35 text-white placeholder:text-slate-500 focus:border-sky-400'
-                    : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-500 focus:border-sky-600'
-                }`}
-              />
-              <Lock className="w-4 h-4 absolute end-3.5 top-1/2 -translate-y-1/2 text-sky-400 pointer-events-none" />
-            </div>
+            {!isResetView ? (
+              <div className="relative">
+                <input
+                  type="password"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  autoFocus
+                  placeholder={
+                    isClaimMode
+                      ? isEn
+                        ? 'Choose a passcode (e.g. your PIN)...'
+                        : 'کۆدێک هەڵبژێرە...'
+                      : isEn
+                      ? 'Enter broadcast passcode...'
+                      : 'کۆدی ناردن بنووسە...'
+                  }
+                  className={`w-full h-11 ps-3 pe-10 rounded-xl border text-sm font-medium focus:outline-none ${
+                    isDark
+                      ? 'bg-[#070b14] border-sky-400/35 text-white placeholder:text-slate-500 focus:border-sky-400'
+                      : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-500 focus:border-sky-600'
+                  }`}
+                />
+                <Lock className="w-4 h-4 absolute end-3.5 top-1/2 -translate-y-1/2 text-sky-400 pointer-events-none" />
+              </div>
+            ) : mode !== 'env' ? (
+              <div className="space-y-2.5">
+                <div className="relative">
+                  <input
+                    type="password"
+                    value={recoverySecret}
+                    onChange={(e) => setRecoverySecret(e.target.value)}
+                    autoFocus
+                    placeholder={
+                      isEn
+                        ? 'Telegram Bot Token or Webhook Secret...'
+                        : 'تۆکنی بۆتی تێلیگرام (Bot Token)...'
+                    }
+                    className={`w-full h-11 ps-3 pe-10 rounded-xl border text-xs font-medium focus:outline-none ${
+                      isDark
+                        ? 'bg-[#070b14] border-sky-400/35 text-white placeholder:text-slate-500 focus:border-sky-400'
+                        : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-500 focus:border-sky-600'
+                    }`}
+                  />
+                  <KeyRound className="w-4 h-4 absolute end-3.5 top-1/2 -translate-y-1/2 text-sky-400 pointer-events-none" />
+                </div>
+                <div className="relative">
+                  <input
+                    type="password"
+                    value={newPasscode}
+                    onChange={(e) => setNewPasscode(e.target.value)}
+                    placeholder={
+                      isEn ? 'Enter new broadcast passcode...' : 'کۆدی نوێی ناردن بنووسە...'
+                    }
+                    className={`w-full h-11 ps-3 pe-10 rounded-xl border text-sm font-medium focus:outline-none ${
+                      isDark
+                        ? 'bg-[#070b14] border-sky-400/35 text-white placeholder:text-slate-500 focus:border-sky-400'
+                        : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-500 focus:border-sky-600'
+                    }`}
+                  />
+                  <Lock className="w-4 h-4 absolute end-3.5 top-1/2 -translate-y-1/2 text-sky-400 pointer-events-none" />
+                </div>
+              </div>
+            ) : null}
 
             {error && (
               <div
@@ -241,6 +397,29 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
               </div>
             )}
 
+            {!isClaimMode && (
+              <div className="flex items-center justify-between pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsResetView((prev) => !prev);
+                    setError(null);
+                  }}
+                  className={`text-[11px] font-semibold underline underline-offset-2 cursor-pointer ${
+                    isDark ? 'text-sky-300 hover:text-sky-200' : 'text-sky-700 hover:text-sky-900'
+                  }`}
+                >
+                  {isResetView
+                    ? isEn
+                      ? 'Back to passcode login'
+                      : 'گەڕانەوە بۆ نووسینی کۆد'
+                    : isEn
+                    ? 'Forgot or want to change passcode?'
+                    : 'کۆدت بیرچووە یان دەتەوێ بیگۆڕیت؟'}
+                </button>
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -254,31 +433,41 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
               >
                 {isEn ? 'Skip for Now' : 'بەجێهێشتن'}
               </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="preserve-contrast flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs shadow-md transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {submitting ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>{isEn ? 'Sending...' : 'دەنێردرێت...'}</span>
-                  </>
-                ) : (
-                  <>
-                    <Send className="w-3.5 h-3.5" />
-                    <span>
-                      {isClaimMode
-                        ? isEn
-                          ? 'Activate & Send Now'
-                          : 'چالاککردن و ناردن'
-                        : isEn
-                        ? 'Send to Telegram'
-                        : 'ناردن بۆ بەکارهێنەران'}
-                    </span>
-                  </>
-                )}
-              </button>
+              {(!isResetView || mode !== 'env') && (
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="preserve-contrast flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs shadow-md transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{isEn ? 'Sending...' : 'دەنێردرێت...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      {isResetView ? (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isResetView
+                          ? isEn
+                            ? 'Save & Send Now'
+                            : 'گۆڕین و ناردن'
+                          : isClaimMode
+                          ? isEn
+                            ? 'Activate & Send Now'
+                            : 'چالاککردن و ناردن'
+                          : isEn
+                          ? 'Send to Telegram'
+                          : 'ناردن بۆ بەکارهێنەران'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </form>
         )}
@@ -286,3 +475,4 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
     </div>
   );
 };
+

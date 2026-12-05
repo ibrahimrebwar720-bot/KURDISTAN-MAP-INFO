@@ -367,6 +367,29 @@ export function createTelegramD1Store(db) {
           stored.salt === String(salt)
       );
     },
+
+    async setAdminPasscode(salt, passcodeHash) {
+      await ensureD1Schema(db);
+      const now = new Date().toISOString();
+      await db
+        .prepare(
+          `INSERT INTO telegram_admin_auth (id, passcode_hash, salt, claimed_at)
+           VALUES ('primary', ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             passcode_hash = excluded.passcode_hash,
+             salt = excluded.salt,
+             claimed_at = excluded.claimed_at`
+        )
+        .bind(String(passcodeHash), String(salt), now)
+        .run();
+      return true;
+    },
+
+    async clearAdminPasscode() {
+      await ensureD1Schema(db);
+      await db.prepare('DELETE FROM telegram_admin_auth WHERE id = ?').bind('primary').run();
+      return true;
+    },
   };
 }
 
@@ -521,6 +544,20 @@ export function createMemoryTelegramStore() {
         passcodeHash: String(passcodeHash),
         claimedAt: new Date().toISOString(),
       };
+      return true;
+    },
+
+    async setAdminPasscode(salt, passcodeHash) {
+      adminAuthRecord = {
+        salt: String(salt),
+        passcodeHash: String(passcodeHash),
+        claimedAt: new Date().toISOString(),
+      };
+      return true;
+    },
+
+    async clearAdminPasscode() {
+      adminAuthRecord = null;
       return true;
     },
   };

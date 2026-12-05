@@ -67,7 +67,48 @@ export async function authenticateBroadcastAdmin(
     error?: string;
   };
   if (!res.ok || !data?.ok || !data?.token) {
-    const err = new Error(data?.error || 'Authentication failed.') as Error & { code?: string; status?: number };
+    const err = new Error(data?.error || 'Authentication failed.') as Error & {
+      code?: string;
+      status?: number;
+      mode?: 'env' | 'claimed';
+    };
+    err.code = data?.code;
+    err.status = res.status;
+    err.mode = data?.mode;
+    throw err;
+  }
+  setInMemoryBroadcastToken(data.token);
+  return {
+    token: data.token,
+    mode: data.mode === 'env' ? 'env' : 'claimed',
+  };
+}
+
+export async function resetBroadcastPasscode(
+  recoverySecret: string,
+  newPasscode: string
+): Promise<{ token: string; mode: 'claimed' }> {
+  const res = await fetch('/api/telegram/broadcast-auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'reset',
+      recoverySecret: recoverySecret.trim(),
+      passcode: newPasscode.trim(),
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    token?: string;
+    mode?: 'claimed';
+    code?: string;
+    error?: string;
+  };
+  if (!res.ok || !data?.ok || !data?.token) {
+    const err = new Error(data?.error || 'Failed to reset broadcast passcode.') as Error & {
+      code?: string;
+      status?: number;
+    };
     err.code = data?.code;
     err.status = res.status;
     throw err;
@@ -75,7 +116,7 @@ export async function authenticateBroadcastAdmin(
   setInMemoryBroadcastToken(data.token);
   return {
     token: data.token,
-    mode: data.mode === 'env' ? 'env' : 'claimed',
+    mode: 'claimed',
   };
 }
 
