@@ -18,6 +18,7 @@ export interface BroadcastTopicSnapshot {
   region?: string;
   tag?: string;
   category?: string;
+  collectionId?: string;
   imageUrl?: string;
   images?: Array<{ url?: string }>;
 }
@@ -33,6 +34,7 @@ export function buildBroadcastTopicSnapshot(fact: {
   region?: string;
   tag?: string;
   category?: string;
+  collectionId?: string;
   imageUrl?: string;
   images?: Array<{ url?: string }>;
 }): BroadcastTopicSnapshot {
@@ -47,6 +49,7 @@ export function buildBroadcastTopicSnapshot(fact: {
     ...(fact.region ? { region: fact.region } : {}),
     ...(fact.tag ? { tag: fact.tag } : {}),
     ...(fact.category ? { category: fact.category } : {}),
+    ...(fact.collectionId ? { collectionId: fact.collectionId } : {}),
     ...(fact.imageUrl ? { imageUrl: fact.imageUrl } : {}),
     ...(Array.isArray(fact.images) && fact.images.length > 0
       ? { images: [{ url: fact.images[0]?.url }] }

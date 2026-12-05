@@ -762,6 +762,23 @@ function resolveCategoryIdForFact(fact, customIdsSet) {
   return 'other_figure';
 }
 
+export async function resolveTopicCategoryId(fact, options = {}) {
+  if (!fact) return 'all';
+  const { lang = 'ckb', env = {} } = options;
+  const normalizedLang = lang === 'en' ? 'en' : 'ckb';
+  const rawCol = String(fact.collectionId || '').trim();
+  let customIdsSet = null;
+  if (rawCol) {
+    const cloudCols = await fetchCustomCollectionsFromFirestore(normalizedLang, env).catch(() => []);
+    customIdsSet = new Set(
+      cloudCols
+        .map((c) => String(c?.id || '').trim())
+        .filter((id) => id && id.length <= 36)
+    );
+  }
+  return resolveCategoryIdForFact(fact, customIdsSet) || 'all';
+}
+
 async function fetchCustomCollectionsFromFirestore(lang = 'ckb', env = {}) {
   const normalizedLang = lang === 'en' ? 'en' : 'ckb';
   const now = Date.now();
