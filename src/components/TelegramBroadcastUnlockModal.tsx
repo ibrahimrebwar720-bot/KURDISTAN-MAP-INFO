@@ -16,6 +16,7 @@ import {
   authenticateBroadcastAdmin,
   broadcastNewTopicToTelegram,
   BroadcastTopicResult,
+  BroadcastTopicSnapshot,
   fetchBroadcastAuthStatus,
   resetBroadcastPasscode,
 } from '../services/telegramBroadcastService';
@@ -27,6 +28,7 @@ interface Props {
   factLang: 'ckb' | 'en';
   force?: boolean;
   broadcastKind?: 'new' | 'existing';
+  factSnapshot?: BroadcastTopicSnapshot;
   onClose: () => void;
   onBroadcastSuccess: (result: BroadcastTopicResult) => void;
 }
@@ -38,6 +40,7 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
   factLang,
   force = false,
   broadcastKind = 'new',
+  factSnapshot,
   onClose,
   onBroadcastSuccess,
 }) => {
@@ -127,7 +130,8 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
           factId,
           factLang,
           force,
-          broadcastKind
+          broadcastKind,
+          factSnapshot
         );
         setSuccessInfo(
           isEn
@@ -180,7 +184,8 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
         factId,
         factLang,
         force,
-        broadcastKind
+        broadcastKind,
+        factSnapshot
       );
       setSuccessInfo(
         isEn

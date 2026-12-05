@@ -85,6 +85,8 @@ import { updateDynamicSeo } from './services/seoManager';
 import {
   broadcastNewTopicToTelegram,
   BroadcastTopicResult,
+  BroadcastTopicSnapshot,
+  buildBroadcastTopicSnapshot,
   clearInMemoryBroadcastToken,
   getInMemoryBroadcastToken,
 } from './services/telegramBroadcastService';
@@ -140,6 +142,7 @@ export default function App() {
     factLang: AppLanguage;
     force?: boolean;
     broadcastKind?: 'new' | 'existing';
+    factSnapshot?: BroadcastTopicSnapshot;
   } | null>(null);
   const syncToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTopicSwitchRef = useRef<{ id: number; name?: string } | null>(null);
@@ -711,6 +714,7 @@ export default function App() {
 
       const force = Boolean(options?.force);
       const broadcastKind: 'new' | 'existing' = options?.broadcastKind || 'new';
+      const factSnapshot = buildBroadcastTopicSnapshot(fact);
 
       if (!getInMemoryBroadcastToken()) {
         setBroadcastUnlockTarget({
@@ -719,6 +723,7 @@ export default function App() {
           factLang,
           force,
           broadcastKind,
+          factSnapshot,
         });
         return 'unlock_required';
       }
@@ -728,9 +733,18 @@ export default function App() {
           fact.id,
           factLang,
           force,
-          broadcastKind
+          broadcastKind,
+          factSnapshot
         );
         if (!res.alreadyBroadcasted) {
+          if (res.totalSent === 0 && (res.failed || 0) > 0) {
+            showSyncToast(
+              factLang === 'en'
+                ? `Telegram rejected delivery for ${res.failed} recipient(s). Check TELEGRAM_BOT_TOKEN.`
+                : `تێلیگرام ناردنی بۆ ${res.failed} وەرگر ڕەتکردەوە؛ دڵنیابە لە تۆکنی بۆت (TELEGRAM_BOT_TOKEN).`
+            );
+            return 'error';
+          }
           showSyncToast(
             factLang === 'en'
               ? `📢 Sent "${fact.name}" to ${res.sentUsers} user(s) & ${res.sentGroups} group(s) on Telegram ✓`
@@ -739,23 +753,46 @@ export default function App() {
         }
         return 'sent';
       } catch (err) {
-        const status = (err as Error & { status?: number })?.status;
-        if (status === 401) {
+        const errWithMeta = err as Error & { status?: number; code?: string };
+        if (errWithMeta?.status === 401) {
           setBroadcastUnlockTarget({
             factId: fact.id,
             factName: fact.name,
             factLang,
             force,
             broadcastKind,
+            factSnapshot,
           });
           return 'unlock_required';
         } else {
           console.warn('Telegram broadcast error:', err);
-          showSyncToast(
-            factLang === 'en'
-              ? 'Could not send Telegram notification.'
-              : 'ناردنی نامەکە بۆ بۆتی تێلیگرام سەرکەوتوو نەبوو.'
-          );
+          const errCode = errWithMeta?.code;
+          if (errCode === 'BOT_TOKEN_MISSING') {
+            showSyncToast(
+              factLang === 'en'
+                ? 'Telegram Bot Token (TELEGRAM_BOT_TOKEN) is not configured on this server.'
+                : 'تۆکنی بۆتی تێلیگرام (TELEGRAM_BOT_TOKEN) لە سێرڤەر دانەنراوە.'
+            );
+          } else if (errCode === 'STORE_UNAVAILABLE') {
+            showSyncToast(
+              factLang === 'en'
+                ? 'Cloudflare D1 database binding (DB) is missing on your Worker.'
+                : 'بنکەی زانیاری Cloudflare D1 (بە ناوی DB) لە ڕێکخستنەکانی Worker نەبەستراوەتەوە.'
+            );
+          } else if (errCode === 'TOPIC_NOT_FOUND') {
+            showSyncToast(
+              factLang === 'en'
+                ? 'Topic was not found in the server archive.'
+                : 'بابەتەکە لە ئەرشیفی سێرڤەردا نەدۆزرایەوە.'
+            );
+          } else {
+            const detail = errWithMeta?.message ? ` (${errWithMeta.message})` : '';
+            showSyncToast(
+              factLang === 'en'
+                ? `Could not send Telegram notification.${detail}`
+                : `ناردنی نامەکە بۆ بۆتی تێلیگرام سەرکەوتوو نەبوو.${detail}`
+            );
+          }
           return 'error';
         }
       }
@@ -1498,6 +1535,7 @@ export default function App() {
           factLang={broadcastUnlockTarget.factLang}
           force={broadcastUnlockTarget.force}
           broadcastKind={broadcastUnlockTarget.broadcastKind}
+          factSnapshot={broadcastUnlockTarget.factSnapshot}
           onClose={() => setBroadcastUnlockTarget(null)}
           onBroadcastSuccess={(res: BroadcastTopicResult) => {
             showSyncToast(

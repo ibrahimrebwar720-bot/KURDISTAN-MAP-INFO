@@ -9,6 +9,7 @@ import {
   getTopicById,
   getTopicsByCategoryPage,
   invalidateCatalogCache,
+  resolveSafePublicImageUrl,
   searchEncyclopedia,
 } from './_encyclopediaSearch.js';
 import { createTelegramD1Store } from './_telegramD1Store.js';
@@ -2408,196 +2409,256 @@ function buildNewTopicBroadcastPayload(
   };
 }
 
+function sanitizeBroadcastSnapshot(rawSnapshot, expectedFactId) {
+  if (!rawSnapshot || typeof rawSnapshot !== 'object') return null;
+  const id = Number(rawSnapshot.id ?? expectedFactId);
+  const name = String(rawSnapshot.name || '').trim().slice(0, 240);
+  if (!Number.isFinite(id) || id !== Number(expectedFactId) || !name) return null;
+
+  const extraImg =
+    Array.isArray(rawSnapshot.images) && rawSnapshot.images.length > 0
+      ? typeof rawSnapshot.images[0] === 'string'
+        ? rawSnapshot.images[0]
+        : rawSnapshot.images[0]?.url
+      : '';
+  const imageUrl =
+    resolveSafePublicImageUrl(rawSnapshot.imageUrl) ||
+    resolveSafePublicImageUrl(extraImg) ||
+    '';
+
+  return {
+    id,
+    name,
+    desc: String(rawSnapshot.desc || '').trim().slice(0, 600),
+    fullText: String(rawSnapshot.fullText || '').trim().slice(0, 4000),
+    eraName: String(rawSnapshot.eraName || '').trim().slice(0, 160),
+    year: String(rawSnapshot.year || '').trim().slice(0, 120),
+    century: String(rawSnapshot.century || '').trim().slice(0, 120),
+    region: String(rawSnapshot.region || '').trim().slice(0, 160),
+    tag: String(rawSnapshot.tag || '').trim().slice(0, 80),
+    category: String(rawSnapshot.category || rawSnapshot.tag || '').trim().slice(0, 80),
+    imageUrl,
+  };
+}
+
 /**
  * Authenticated New-Topic Broadcast Endpoint:
  * POST /api/telegram/broadcast-topic
- * Body: { factId: number, lang?: 'ckb' | 'en', force?: boolean }
+ * Body: { factId: number, lang?: 'ckb' | 'en', force?: boolean, broadcastKind?: 'new' | 'existing', factSnapshot?: object }
  */
 export async function handleTelegramBroadcastTopicRequest(request, env = {}) {
-  if (!isSameOriginWriteAllowed(request)) {
-    return jsonResponse({ ok: false, error: 'Forbidden cross-origin request.' }, 403);
-  }
-
-  const authorized = await verifyAdminBroadcastBearer(request, env);
-  if (!authorized) {
-    return jsonResponse({ ok: false, error: 'Unauthorized broadcast request.' }, 401);
-  }
-
-  const botToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
-  if (!botToken) {
-    return jsonResponse(
-      { ok: false, error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' },
-      500
-    );
-  }
-
-  let body = {};
   try {
-    body = await request.json();
-  } catch {
-    return jsonResponse({ ok: false, error: 'Invalid JSON request body.' }, 400);
-  }
+    if (!isSameOriginWriteAllowed(request)) {
+      return jsonResponse(
+        { ok: false, code: 'FORBIDDEN_ORIGIN', error: 'Forbidden cross-origin request.' },
+        403
+      );
+    }
 
-  const factId = Number(body?.factId);
-  if (!Number.isFinite(factId) || factId <= 0) {
-    return jsonResponse({ ok: false, error: 'Missing or invalid numeric "factId".' }, 400);
-  }
+    const authorized = await verifyAdminBroadcastBearer(request, env);
+    if (!authorized) {
+      return jsonResponse({ ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized broadcast request.' }, 401);
+    }
 
-  const primaryLang = body?.lang === 'en' ? 'en' : 'ckb';
-  const secondaryLang = primaryLang === 'en' ? 'ckb' : 'en';
-  const force = Boolean(body?.force);
-  const broadcastKind = body?.broadcastKind === 'existing' ? 'existing' : 'new';
+    const botToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+    if (!botToken) {
+      return jsonResponse(
+        { ok: false, code: 'BOT_TOKEN_MISSING', error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' },
+        500
+      );
+    }
 
-  const store = getTelegramStoreFromEnv(env);
-  if (!store?.getBroadcastRecipients) {
-    return jsonResponse(
-      { ok: false, error: 'Telegram D1 store is not bound (DB).' },
-      500
-    );
-  }
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, code: 'BAD_JSON', error: 'Invalid JSON request body.' }, 400);
+    }
 
-  if (!force && store.hasBroadcastedTopic) {
-    const existingBroadcast = await store.hasBroadcastedTopic(factId);
-    if (existingBroadcast) {
+    const factId = Number(body?.factId);
+    if (!Number.isFinite(factId) || factId <= 0) {
+      return jsonResponse({ ok: false, code: 'INVALID_FACT_ID', error: 'Missing or invalid numeric "factId".' }, 400);
+    }
+
+    const primaryLang = body?.lang === 'en' ? 'en' : 'ckb';
+    const secondaryLang = primaryLang === 'en' ? 'ckb' : 'en';
+    const force = Boolean(body?.force);
+    const broadcastKind = body?.broadcastKind === 'existing' ? 'existing' : 'new';
+
+    const store = getTelegramStoreFromEnv(env);
+    if (!store?.getBroadcastRecipients) {
+      return jsonResponse(
+        { ok: false, code: 'STORE_UNAVAILABLE', error: 'Telegram D1 store is not bound (DB).' },
+        500
+      );
+    }
+
+    if (!force && store.hasBroadcastedTopic) {
+      const existingBroadcast = await store.hasBroadcastedTopic(factId);
+      if (existingBroadcast) {
+        return jsonResponse({
+          ok: true,
+          alreadyBroadcasted: true,
+          factId,
+          sentUsers: Number(existingBroadcast.sent_users || 0),
+          sentGroups: Number(existingBroadcast.sent_groups || 0),
+          totalSent:
+            Number(existingBroadcast.sent_users || 0) +
+            Number(existingBroadcast.sent_groups || 0),
+        });
+      }
+    }
+
+    // Look up directly in Firestore first, then fall back to the full catalog and verified admin snapshot
+    let [primaryFact, secondaryFact] = await Promise.all([
+      fetchFirestoreFactById(factId, primaryLang, env),
+      fetchFirestoreFactById(factId, secondaryLang, env),
+    ]);
+
+    if (!primaryFact || !secondaryFact) {
+      const [fallbackPrimary, fallbackSecondary] = await Promise.all([
+        primaryFact
+          ? Promise.resolve(primaryFact)
+          : getTopicById(factId, { lang: primaryLang, env }).catch(() => null),
+        secondaryFact
+          ? Promise.resolve(secondaryFact)
+          : getTopicById(factId, { lang: secondaryLang, env }).catch(() => null),
+      ]);
+      primaryFact = primaryFact || fallbackPrimary;
+      secondaryFact = secondaryFact || fallbackSecondary;
+    }
+
+    if (!primaryFact) {
+      const snapshotFact = sanitizeBroadcastSnapshot(body?.factSnapshot, factId);
+      if (snapshotFact) {
+        primaryFact = snapshotFact;
+      }
+    }
+
+    if (!primaryFact && !secondaryFact) {
+      return jsonResponse(
+        { ok: false, code: 'TOPIC_NOT_FOUND', error: `Topic ${factId} was not found in the archive.` },
+        404
+      );
+    }
+
+    await invalidateCatalogCache();
+
+    const recipients = await store.getBroadcastRecipients();
+    if (!recipients.length) {
+      if (store.markTopicBroadcasted) {
+        await store
+          .markTopicBroadcasted(factId, primaryLang, {
+            sentUsers: 0,
+            sentGroups: 0,
+            failed: 0,
+          })
+          .catch(() => {});
+      }
       return jsonResponse({
         ok: true,
-        alreadyBroadcasted: true,
         factId,
-        sentUsers: Number(existingBroadcast.sent_users || 0),
-        sentGroups: Number(existingBroadcast.sent_groups || 0),
-        totalSent:
-          Number(existingBroadcast.sent_users || 0) +
-          Number(existingBroadcast.sent_groups || 0),
-      });
-    }
-  }
-
-  // Look up directly in Firestore first, then fall back to the full catalog (covers static/existing entries)
-  let [primaryFact, secondaryFact] = await Promise.all([
-    fetchFirestoreFactById(factId, primaryLang, env),
-    fetchFirestoreFactById(factId, secondaryLang, env),
-  ]);
-
-  if (!primaryFact || !secondaryFact) {
-    const [fallbackPrimary, fallbackSecondary] = await Promise.all([
-      primaryFact
-        ? Promise.resolve(primaryFact)
-        : getTopicById(factId, { lang: primaryLang, env }).catch(() => null),
-      secondaryFact
-        ? Promise.resolve(secondaryFact)
-        : getTopicById(factId, { lang: secondaryLang, env }).catch(() => null),
-    ]);
-    primaryFact = primaryFact || fallbackPrimary;
-    secondaryFact = secondaryFact || fallbackSecondary;
-  }
-
-  if (!primaryFact && !secondaryFact) {
-    return jsonResponse(
-      { ok: false, error: `Topic ${factId} was not found in the archive.` },
-      404
-    );
-  }
-
-  await invalidateCatalogCache();
-
-  const recipients = await store.getBroadcastRecipients();
-  if (!recipients.length) {
-    if (store.markTopicBroadcasted) {
-      await store.markTopicBroadcasted(factId, primaryLang, {
         sentUsers: 0,
         sentGroups: 0,
+        totalSent: 0,
         failed: 0,
       });
     }
+
+    const origin = resolveSiteOrigin(request, env);
+    let sentUsers = 0;
+    let sentGroups = 0;
+    let failed = 0;
+
+    const BATCH_SIZE = 20;
+    for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
+      const batch = recipients.slice(i, i + BATCH_SIZE);
+      await Promise.all(
+        batch.map(async (recipient) => {
+          const userLang = recipient.language === 'en' ? 'en' : 'ckb';
+          let chosenFact = null;
+          let chosenLang = userLang;
+          if (userLang === primaryLang && primaryFact) {
+            chosenFact = primaryFact;
+            chosenLang = primaryLang;
+          } else if (userLang === secondaryLang && secondaryFact) {
+            chosenFact = secondaryFact;
+            chosenLang = secondaryLang;
+          } else if (primaryFact) {
+            chosenFact = primaryFact;
+            chosenLang = primaryLang;
+          } else {
+            chosenFact = secondaryFact;
+            chosenLang = secondaryLang;
+          }
+
+          const built = buildNewTopicBroadcastPayload(
+            chosenFact,
+            chosenLang,
+            origin,
+            recipient,
+            broadcastKind
+          );
+          let res = await callTelegramApi(botToken, built.method, built.payload);
+
+          // If photo URL failed to fetch by Telegram, gracefully fall back to text RichMessage
+          if (!res?.ok && built.method === 'sendPhoto') {
+            res = await callTelegramApi(botToken, 'sendMessage', {
+              chat_id: recipient.chatId,
+              text: built.fallbackText,
+              parse_mode: 'HTML',
+              disable_web_page_preview: false,
+              reply_markup: { inline_keyboard: built.inlineKeyboard },
+              ...built.effectOptions,
+            });
+          }
+
+          if (res?.ok) {
+            if (recipient.isGroup || Number(recipient.chatId) < 0) {
+              sentGroups += 1;
+            } else {
+              sentUsers += 1;
+            }
+          } else {
+            failed += 1;
+          }
+        })
+      );
+
+      if (i + BATCH_SIZE < recipients.length) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+    }
+
+    if (store.markTopicBroadcasted) {
+      await store
+        .markTopicBroadcasted(factId, primaryLang, {
+          sentUsers,
+          sentGroups,
+          failed,
+        })
+        .catch((err) => {
+          console.warn('markTopicBroadcasted non-fatal error:', err);
+        });
+    }
+
     return jsonResponse({
       ok: true,
       factId,
-      sentUsers: 0,
-      sentGroups: 0,
-      totalSent: 0,
-      failed: 0,
-    });
-  }
-
-  const origin = resolveSiteOrigin(request, env);
-  let sentUsers = 0;
-  let sentGroups = 0;
-  let failed = 0;
-
-  const BATCH_SIZE = 20;
-  for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
-    const batch = recipients.slice(i, i + BATCH_SIZE);
-    await Promise.all(
-      batch.map(async (recipient) => {
-        const userLang = recipient.language === 'en' ? 'en' : 'ckb';
-        let chosenFact = null;
-        let chosenLang = userLang;
-        if (userLang === primaryLang && primaryFact) {
-          chosenFact = primaryFact;
-          chosenLang = primaryLang;
-        } else if (userLang === secondaryLang && secondaryFact) {
-          chosenFact = secondaryFact;
-          chosenLang = secondaryLang;
-        } else if (primaryFact) {
-          chosenFact = primaryFact;
-          chosenLang = primaryLang;
-        } else {
-          chosenFact = secondaryFact;
-          chosenLang = secondaryLang;
-        }
-
-        const built = buildNewTopicBroadcastPayload(
-          chosenFact,
-          chosenLang,
-          origin,
-          recipient,
-          broadcastKind
-        );
-        let res = await callTelegramApi(botToken, built.method, built.payload);
-
-        // If photo URL failed to fetch by Telegram, gracefully fall back to text RichMessage
-        if (!res?.ok && built.method === 'sendPhoto') {
-          res = await callTelegramApi(botToken, 'sendMessage', {
-            chat_id: recipient.chatId,
-            text: built.fallbackText,
-            parse_mode: 'HTML',
-            disable_web_page_preview: false,
-            reply_markup: { inline_keyboard: built.inlineKeyboard },
-            ...built.effectOptions,
-          });
-        }
-
-        if (res?.ok) {
-          if (recipient.isGroup || Number(recipient.chatId) < 0) {
-            sentGroups += 1;
-          } else {
-            sentUsers += 1;
-          }
-        } else {
-          failed += 1;
-        }
-      })
-    );
-
-    if (i + BATCH_SIZE < recipients.length) {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    }
-  }
-
-  if (store.markTopicBroadcasted) {
-    await store.markTopicBroadcasted(factId, primaryLang, {
       sentUsers,
       sentGroups,
+      totalSent: sentUsers + sentGroups,
       failed,
     });
+  } catch (err) {
+    console.error('Telegram broadcast topic error:', err);
+    return jsonResponse(
+      {
+        ok: false,
+        code: 'BROADCAST_ERROR',
+        error: err instanceof Error ? err.message : 'Unexpected broadcast error.',
+      },
+      500
+    );
   }
-
-  return jsonResponse({
-    ok: true,
-    factId,
-    sentUsers,
-    sentGroups,
-    totalSent: sentUsers + sentGroups,
-    failed,
-  });
 }

@@ -7,6 +7,53 @@ export interface BroadcastAuthStatus {
   storeConfigured: boolean;
 }
 
+export interface BroadcastTopicSnapshot {
+  id: number;
+  name: string;
+  desc?: string;
+  fullText?: string;
+  eraName?: string;
+  year?: string;
+  century?: string;
+  region?: string;
+  tag?: string;
+  category?: string;
+  imageUrl?: string;
+  images?: Array<{ url?: string }>;
+}
+
+export function buildBroadcastTopicSnapshot(fact: {
+  id: number;
+  name: string;
+  desc?: string;
+  fullText?: string;
+  eraName?: string;
+  year?: string;
+  century?: string;
+  region?: string;
+  tag?: string;
+  category?: string;
+  imageUrl?: string;
+  images?: Array<{ url?: string }>;
+}): BroadcastTopicSnapshot {
+  return {
+    id: fact.id,
+    name: fact.name,
+    ...(fact.desc ? { desc: fact.desc.slice(0, 600) } : {}),
+    ...(fact.fullText ? { fullText: fact.fullText.slice(0, 4000) } : {}),
+    ...(fact.eraName ? { eraName: fact.eraName } : {}),
+    ...(fact.year ? { year: fact.year } : {}),
+    ...(fact.century ? { century: fact.century } : {}),
+    ...(fact.region ? { region: fact.region } : {}),
+    ...(fact.tag ? { tag: fact.tag } : {}),
+    ...(fact.category ? { category: fact.category } : {}),
+    ...(fact.imageUrl ? { imageUrl: fact.imageUrl } : {}),
+    ...(Array.isArray(fact.images) && fact.images.length > 0
+      ? { images: [{ url: fact.images[0]?.url }] }
+      : {}),
+  };
+}
+
 export interface BroadcastTopicResult {
   ok: boolean;
   factId: number;
@@ -124,7 +171,8 @@ export async function broadcastNewTopicToTelegram(
   factId: number,
   lang: AppLanguage = 'ckb',
   force = false,
-  broadcastKind: 'new' | 'existing' = 'new'
+  broadcastKind: 'new' | 'existing' = 'new',
+  factSnapshot?: BroadcastTopicSnapshot
 ): Promise<BroadcastTopicResult> {
   const token = getInMemoryBroadcastToken();
   if (!token) {
@@ -139,16 +187,29 @@ export async function broadcastNewTopicToTelegram(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ factId, lang, force, broadcastKind }),
+    body: JSON.stringify({
+      factId,
+      lang,
+      force,
+      broadcastKind,
+      ...(factSnapshot ? { factSnapshot } : {}),
+    }),
   });
 
-  const data = (await res.json().catch(() => ({}))) as Partial<BroadcastTopicResult> & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as Partial<BroadcastTopicResult> & {
+    error?: string;
+    code?: string;
+  };
   if (res.status === 401) {
     clearInMemoryBroadcastToken();
   }
   if (!res.ok || !data?.ok) {
-    const err = new Error(data?.error || 'Failed to broadcast topic to Telegram.') as Error & { status?: number };
+    const err = new Error(data?.error || 'Failed to broadcast topic to Telegram.') as Error & {
+      status?: number;
+      code?: string;
+    };
     err.status = res.status;
+    err.code = data?.code;
     throw err;
   }
 
