@@ -42,7 +42,7 @@ interface Props {
   onSearchToDirectory?: (query: string) => void;
 }
 
-export const HeroSection: React.FC<Props> = ({
+const HeroSectionInner: React.FC<Props> = ({
   onEnterMap,
   onOpenMenu,
   onOpenSettings,
@@ -65,34 +65,68 @@ export const HeroSection: React.FC<Props> = ({
   }));
 
   const [loadedSlides, setLoadedSlides] = useState<Record<number, boolean>>({});
+  const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : !document.hidden
+  );
   const hasLocalPhotos = LOCAL_HERO_IMAGES.length > 0;
   const firstSlideLoaded = Boolean(loadedSlides[0]);
 
-  // Lazily preload subsequent hero photos ONLY after the first photo finishes loading
-  // so fresh mobile connections don't contend over 3MB of parallel JPEGs on initial paint.
   useEffect(() => {
-    if (LOCAL_HERO_IMAGES.length <= 1 || !firstSlideLoaded) return;
+    const onVisChange = () => setIsPageVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, []);
+
+  // Preload only the NEXT hero photo on idle after the active slide is visible,
+  // skipping background preloads on Data-Saver or slow 2G mobile networks.
+  useEffect(() => {
+    if (LOCAL_HERO_IMAGES.length <= 1 || !firstSlideLoaded || !isPageVisible) return;
+    const conn = (navigator as unknown as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
+      return;
+    }
+
+    const nextIdx = (slideState.activeIndex + 1) % LOCAL_HERO_IMAGES.length;
+    if (loadedSlides[nextIdx]) return;
+
     let cancelled = false;
-    const preloadTimer = window.setTimeout(() => {
-      LOCAL_HERO_IMAGES.slice(1).forEach((src, offset) => {
-        const img = new Image();
-        img.decoding = 'async';
-        img.onload = () => {
-          if (!cancelled) {
-            setLoadedSlides((prev) => ({ ...prev, [offset + 1]: true }));
-          }
-        };
-        img.src = src;
-      });
-    }, 800);
+    let idleHandle: number | null = null;
+    const winWithIdle = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const startPreload = () => {
+      if (cancelled) return;
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        if (!cancelled) {
+          setLoadedSlides((prev) => (prev[nextIdx] ? prev : { ...prev, [nextIdx]: true }));
+        }
+      };
+      img.src = LOCAL_HERO_IMAGES[nextIdx];
+    };
+
+    const timer = window.setTimeout(() => {
+      if (winWithIdle.requestIdleCallback) {
+        idleHandle = winWithIdle.requestIdleCallback(startPreload, { timeout: 1500 });
+      } else {
+        startPreload();
+      }
+    }, 650);
+
     return () => {
       cancelled = true;
-      window.clearTimeout(preloadTimer);
+      window.clearTimeout(timer);
+      if (idleHandle !== null && winWithIdle.cancelIdleCallback) {
+        winWithIdle.cancelIdleCallback(idleHandle);
+      }
     };
-  }, [firstSlideLoaded]);
+  }, [firstSlideLoaded, isPageVisible, slideState.activeIndex, loadedSlides]);
 
   useEffect(() => {
-    if (LOCAL_HERO_IMAGES.length <= 1 || !firstSlideLoaded) return;
+    if (LOCAL_HERO_IMAGES.length <= 1 || !firstSlideLoaded || !isPageVisible) return;
     const timer = window.setInterval(() => {
       setSlideState((prev) => {
         const nextIndex = (prev.activeIndex + 1) % LOCAL_HERO_IMAGES.length;
@@ -108,7 +142,7 @@ export const HeroSection: React.FC<Props> = ({
       });
     }, 7000);
     return () => window.clearInterval(timer);
-  }, [firstSlideLoaded]);
+  }, [firstSlideLoaded, isPageVisible]);
 
   const ForwardArrow = isEn ? ArrowRight : ArrowLeft;
   // Use dark editorial contrast whenever local photographs are shown OR dark mode is active
@@ -148,10 +182,13 @@ export const HeroSection: React.FC<Props> = ({
                     alt={`Kurdistan Info Map ${idx + 1}`}
                     loading="eager"
                     decoding="async"
+                    fetchPriority={idx === 0 ? 'high' : 'low'}
                     onLoad={() =>
                       setLoadedSlides((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }))
                     }
-                    className={`w-full h-full object-cover object-center scale-[1.18] [backface-visibility:hidden] ${motionClass}`}
+                    className={`w-full h-full object-cover object-center scale-[1.18] [backface-visibility:hidden] ${
+                      isPageVisible ? motionClass : ''
+                    }`}
                   />
                 </div>
               );
@@ -418,6 +455,8 @@ export const HeroSection: React.FC<Props> = ({
     </section>
   );
 };
+
+export const HeroSection = React.memo(HeroSectionInner);
 
 
 

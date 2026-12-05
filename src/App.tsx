@@ -21,8 +21,6 @@ import {
   subscribeToTranslatedFactIds,
   getFactFromCloud,
 } from './services/firestoreHistoryService';
-import { KurdishDarkLeafletMap } from './components/KurdishDarkLeafletMap';
-import { FactsList } from './components/FactsList';
 import { HeroSection } from './components/HeroSection';
 import { Navbar, MobileBottomNav, AppWorkspaceView } from './components/Navbar';
 
@@ -52,7 +50,12 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
   });
 }
 
-// Code-split heavy secondary modals for instant zero-lag initial page load
+// Code-split heavy workspace views & secondary modals for instant zero-lag initial page load
+const KurdishDarkLeafletMap = lazyWithRetry(
+  () => import('./components/KurdishDarkLeafletMap'),
+  'KurdishDarkLeafletMap'
+);
+const FactsList = lazyWithRetry(() => import('./components/FactsList'), 'FactsList');
 const FactDetailModal = lazyWithRetry(() => import('./components/FactDetailModal'), 'FactDetailModal');
 const AdminPinModal = lazyWithRetry(() => import('./components/AdminPinModal'), 'AdminPinModal');
 const FactEditorModal = lazyWithRetry(() => import('./components/FactEditorModal'), 'FactEditorModal');
@@ -68,15 +71,7 @@ const TelegramBroadcastUnlockModal = lazyWithRetry(
 );
 import { useTheme } from './context/ThemeContext';
 import { AppLanguage, useLanguage, getInitialLanguage } from './context/LanguageContext';
-import {
-  translateFactToLanguageDetailed,
-  hasFactTextChanged,
-  getFactFieldDiff,
-  syncFactNonTextFieldsToLanguage,
-  translateCollectionToLanguage,
-  formatTranslationError,
-  TranslatableFactField,
-} from './services/aiTranslationService';
+import type { TranslatableFactField } from './services/aiTranslationService';
 import {
   parseCurrentUrl,
   updateBrowserUrl,
@@ -157,7 +152,7 @@ export default function App() {
     };
   }, []);
 
-  const showSyncToast = (msg: string) => {
+  const showSyncToast = useCallback((msg: string) => {
     if (syncToastTimerRef.current) {
       clearTimeout(syncToastTimerRef.current);
     }
@@ -166,7 +161,7 @@ export default function App() {
       setSyncToast((cur) => (cur === msg ? null : cur));
       syncToastTimerRef.current = null;
     }, 4200);
-  };
+  }, []);
 
   const [selectedFact, setSelectedFact] = useState<FactItem | null>(() => initialTopicFact.current);
   const [detailFact, setDetailFact] = useState<FactItem | null>(() => initialTopicFact.current);
@@ -223,6 +218,36 @@ export default function App() {
     }
   }, [isHeroOpen]);
 
+  // Idle-prefetch map chunk after Hero renders so clicking "Map" feels instantaneous
+  useEffect(() => {
+    if (hasEnteredWorkspace) return;
+    const conn = (navigator as unknown as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
+      return;
+    }
+    let idleId: number | null = null;
+    const winWithIdle = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const timer = window.setTimeout(() => {
+      const prefetch = () => {
+        import('./components/KurdishDarkLeafletMap').catch(() => {});
+      };
+      if (winWithIdle.requestIdleCallback) {
+        idleId = winWithIdle.requestIdleCallback(prefetch, { timeout: 2500 });
+      } else {
+        prefetch();
+      }
+    }, 1100);
+    return () => {
+      window.clearTimeout(timer);
+      if (idleId !== null && winWithIdle.cancelIdleCallback) {
+        winWithIdle.cancelIdleCallback(idleId);
+      }
+    };
+  }, [hasEnteredWorkspace]);
+
   const [isJourneyOpen, setIsJourneyOpen] = useState<boolean>(
     () => initialUrlRef.current.view === 'journey'
   );
@@ -254,7 +279,7 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
   }, []);
 
-  // Synchronize SEO meta tags, OpenGraph, canonical URL & Schema.org JSON-LD
+  // Synchronize SEO meta tags, OpenGraph, canonical URL & Schema.org JSON-LD (debounced off main render path)
   useEffect(() => {
     const activeView = isJourneyOpen
       ? 'journey'
@@ -264,24 +289,30 @@ export default function App() {
       ? 'hero'
       : 'map';
 
-    updateDynamicSeo({
-      detailFact,
-      selectedProvinceId: selectedProvince,
-      activeView,
-      facts,
-      language,
-    });
+    const timer = window.setTimeout(() => {
+      updateDynamicSeo({
+        detailFact,
+        selectedProvinceId: selectedProvince,
+        activeView,
+        facts,
+        language,
+      });
+    }, 120);
+    return () => window.clearTimeout(timer);
   }, [detailFact, selectedProvince, isHeroOpen, isJourneyOpen, isMenuOpen, facts, language]);
 
-  const handleProvinceChange = (provId: string) => {
-    setSelectedProvince(provId);
-    updateBrowserUrl({
-      province: provId === 'all' ? null : provId,
-      view: isHeroOpen ? 'hero' : 'map',
-      lang: language,
-      replace: false,
-    });
-  };
+  const handleProvinceChange = useCallback(
+    (provId: string) => {
+      setSelectedProvince(provId);
+      updateBrowserUrl({
+        province: provId === 'all' ? null : provId,
+        view: isHeroOpen ? 'hero' : 'map',
+        lang: language,
+        replace: false,
+      });
+    },
+    [isHeroOpen, language]
+  );
 
   // Global copy event listener: whenever someone copies text from the app, append source attribution
   useEffect(() => {
@@ -533,19 +564,22 @@ export default function App() {
   }, []);
 
   // URL-synchronized View & Detail Navigation Handlers
-  const handleOpenDetail = (fact: FactItem) => {
-    setDetailFact(fact);
-    setSelectedFact(fact);
-    updateBrowserUrl({
-      topicId: fact.id,
-      factName: fact.name,
-      view: 'map',
-      lang: language,
-      replace: false,
-    });
-  };
+  const handleOpenDetail = useCallback(
+    (fact: FactItem) => {
+      setDetailFact(fact);
+      setSelectedFact(fact);
+      updateBrowserUrl({
+        topicId: fact.id,
+        factName: fact.name,
+        view: 'map',
+        lang: language,
+        replace: false,
+      });
+    },
+    [language]
+  );
 
-  const handleCloseDetail = () => {
+  const handleCloseDetail = useCallback(() => {
     setDetailFact(null);
     updateBrowserUrl({
       topicId: null,
@@ -553,9 +587,9 @@ export default function App() {
       lang: language,
       replace: false,
     });
-  };
+  }, [isHeroOpen, isJourneyOpen, isMenuOpen, language]);
 
-  const handleEnterMap = () => {
+  const handleEnterMap = useCallback(() => {
     setIsHeroOpen(false);
     setIsMenuOpen(false);
     setIsJourneyOpen(false);
@@ -565,9 +599,9 @@ export default function App() {
       factName: detailFact?.name,
       lang: language,
     });
-  };
+  }, [detailFact, language]);
 
-  const handleReturnToHero = () => {
+  const handleReturnToHero = useCallback(() => {
     setIsHeroOpen(true);
     setDetailFact(null);
     setIsJourneyOpen(false);
@@ -582,9 +616,9 @@ export default function App() {
       view: 'hero',
       lang: language,
     });
-  };
+  }, [language]);
 
-  const handleOpenJourney = () => {
+  const handleOpenJourney = useCallback(() => {
     setIsHeroOpen(false);
     setIsMenuOpen(false);
     setIsJourneyOpen(true);
@@ -592,17 +626,17 @@ export default function App() {
       view: 'journey',
       lang: language,
     });
-  };
+  }, [language]);
 
-  const handleCloseJourney = () => {
+  const handleCloseJourney = useCallback(() => {
     setIsJourneyOpen(false);
     updateBrowserUrl({
       view: isHeroOpen ? 'hero' : isMenuOpen ? 'menu' : 'map',
       lang: language,
     });
-  };
+  }, [isHeroOpen, isMenuOpen, language]);
 
-  const handleOpenMenu = () => {
+  const handleOpenMenu = useCallback(() => {
     setIsHeroOpen(false);
     setIsJourneyOpen(false);
     setIsMenuOpen(true);
@@ -610,35 +644,41 @@ export default function App() {
       view: 'menu',
       lang: language,
     });
-  };
+  }, [language]);
 
-  const handleCloseMenu = () => {
+  const handleCloseMenu = useCallback(() => {
     setIsMenuOpen(false);
     updateBrowserUrl({
       view: isHeroOpen ? 'hero' : isJourneyOpen ? 'journey' : 'map',
       lang: language,
     });
-  };
+  }, [isHeroOpen, isJourneyOpen, language]);
 
-  const handleSelectWorkspaceView = (view: AppWorkspaceView) => {
-    if (view === 'hero') {
-      handleReturnToHero();
-    } else if (view === 'map') {
-      handleEnterMap();
-    } else if (view === 'menu') {
-      handleOpenMenu();
-    } else if (view === 'journey') {
-      handleOpenJourney();
-    }
-  };
+  const handleSelectWorkspaceView = useCallback(
+    (view: AppWorkspaceView) => {
+      if (view === 'hero') {
+        handleReturnToHero();
+      } else if (view === 'map') {
+        handleEnterMap();
+      } else if (view === 'menu') {
+        handleOpenMenu();
+      } else if (view === 'journey') {
+        handleOpenJourney();
+      }
+    },
+    [handleReturnToHero, handleEnterMap, handleOpenMenu, handleOpenJourney]
+  );
 
-  const handleSelectFactFromHero = (fact: FactItem) => {
-    setIsHeroOpen(false);
-    setIsMenuOpen(false);
-    setIsJourneyOpen(false);
-    handleSelectFact(fact);
-    handleOpenDetail(fact);
-  };
+  const handleSelectFactFromHero = useCallback(
+    (fact: FactItem) => {
+      setIsHeroOpen(false);
+      setIsMenuOpen(false);
+      setIsJourneyOpen(false);
+      handleSelectFact(fact);
+      handleOpenDetail(fact);
+    },
+    [handleSelectFact, handleOpenDetail]
+  );
 
   const handleSearchToDirectory = (query: string) => {
     setDirectorySearchTerm(query);
@@ -677,29 +717,35 @@ export default function App() {
     setIsAdminPinModalOpen(false);
   };
 
-  const handleAdminLogout = () => {
+  const handleAdminLogout = useCallback(() => {
     setIsAdmin(false);
     setAdminState(false);
     clearInMemoryBroadcastToken();
-  };
+  }, []);
 
   const [factEditorMode, setFactEditorMode] = useState<'photo_only' | 'standard'>('photo_only');
 
   // Add / Edit Fact (Immediately opens form!)
-  const handleOpenAddFact = (mode: 'photo_only' | 'standard' = 'photo_only') => {
+  const handleOpenAddFact = useCallback((mode: 'photo_only' | 'standard' = 'photo_only') => {
     setFactToEdit(null);
     setPickedCoords(null);
     setIsMenuOpen(false);
     setIsPickingLocation(false);
     setFactEditorMode(mode);
     setIsFactEditorOpen(true);
-  };
+  }, []);
 
-  const handleOpenEditFact = (fact: FactItem) => {
+  const handleOpenEditFact = useCallback((fact: FactItem) => {
     setFactToEdit(fact);
     setPickedCoords({ lat: fact.lat, lng: fact.lng });
     setIsFactEditorOpen(true);
-  };
+  }, []);
+
+  const handleOpenSettings = useCallback(() => setIsSettingsOpen(true), []);
+  const handleOpenTheme = useCallback(() => setIsThemeModalOpen(true), []);
+  const handleTriggerAdminPin = useCallback(() => setIsAdminPinModalOpen(true), []);
+  const handleOpenSubmittedPhotos = useCallback(() => setIsSubmittedPhotosOpen(true), []);
+  const handleOpenCollectionManager = useCallback(() => setIsCollectionManagerOpen(true), []);
 
   const triggerTelegramBroadcast = useCallback(
     async (
@@ -865,12 +911,13 @@ export default function App() {
           syncMode: 'ai_text',
         });
       } else {
-        const diff = getFactFieldDiff(prevFact, savedFact);
+        import('./services/aiTranslationService')
+          .then(async ({ getFactFieldDiff, syncFactNonTextFieldsToLanguage }) => {
+            const diff = getFactFieldDiff(prevFact, savedFact);
 
-        if (diff.changedTextFields.length === 0 && diff.hasStructureChange) {
-          // Non-text edit (image, coords, dates, polygon, category, relations): sync directly WITHOUT AI quota!
-          syncFactNonTextFieldsToLanguage(savedFact, targetLang)
-            .then((updated) => {
+            if (diff.changedTextFields.length === 0 && diff.hasStructureChange) {
+              // Non-text edit (image, coords, dates, polygon, category, relations): sync directly WITHOUT AI quota!
+              const updated = await syncFactNonTextFieldsToLanguage(savedFact, targetLang);
               if (updated) {
                 showSyncToast(
                   language === 'en'
@@ -885,25 +932,25 @@ export default function App() {
                   syncMode: 'ai_text',
                 });
               }
-            })
-            .catch((err) => {
-              console.error('Non-text cross-lang sync failed:', err);
-              showSyncToast(
-                language === 'en'
-                  ? 'Failed to sync non-text changes to Kurdish Sorani.'
-                  : 'هاوکاتکردنی گۆڕانکارییەکان لە بەشی ئینگلیزیدا سەرکەوتوو نەبوو.'
-              );
-            });
-        } else if (diff.changedTextFields.length > 0) {
-          setCrossLangSyncTarget({
-            fact: savedFact,
-            sourceLang: language,
-            syncMode: diff.hasSummaryOrFullTextChange ? 'ai_text' : 'partial_text',
-            changedFields: diff.changedTextFields,
-            changedLabelsKu: diff.changedLabelsKu,
-            changedLabelsEn: diff.changedLabelsEn,
+            } else if (diff.changedTextFields.length > 0) {
+              setCrossLangSyncTarget({
+                fact: savedFact,
+                sourceLang: language,
+                syncMode: diff.hasSummaryOrFullTextChange ? 'ai_text' : 'partial_text',
+                changedFields: diff.changedTextFields,
+                changedLabelsKu: diff.changedLabelsKu,
+                changedLabelsEn: diff.changedLabelsEn,
+              });
+            }
+          })
+          .catch((err) => {
+            console.error('Non-text cross-lang sync failed:', err);
+            showSyncToast(
+              language === 'en'
+                ? 'Failed to sync non-text changes to Kurdish Sorani.'
+                : 'هاوکاتکردنی گۆڕانکارییەکان لە بەشی ئینگلیزیدا سەرکەوتوو نەبوو.'
+            );
           });
-        }
       }
     }
   };
@@ -966,15 +1013,21 @@ export default function App() {
       );
     });
 
-    if (isAdmin && updatedFact && hasFactTextChanged(targetFact, updatedFact)) {
-      setCrossLangSyncTarget({
-        fact: updatedFact,
-        sourceLang: language,
-        syncMode: 'partial_text',
-        changedFields: ['additionalNotes'],
-        changedLabelsKu: ['تێبینی زیاتر'],
-        changedLabelsEn: ['Additional Notes'],
-      });
+    if (isAdmin && updatedFact) {
+      import('./services/aiTranslationService')
+        .then(({ hasFactTextChanged }) => {
+          if (hasFactTextChanged(targetFact, updatedFact)) {
+            setCrossLangSyncTarget({
+              fact: updatedFact,
+              sourceLang: language,
+              syncMode: 'partial_text',
+              changedFields: ['additionalNotes'],
+              changedLabelsKu: ['تێبینی زیاتر'],
+              changedLabelsEn: ['Additional Notes'],
+            });
+          }
+        })
+        .catch(() => {});
     }
   };
 
@@ -1051,6 +1104,7 @@ export default function App() {
     // 3. Relations are non-text IDs: sync directly across languages (`ckb <-> en`) without burning AI quota
     if (updatedFact) {
       const otherLang: AppLanguage = language === 'ckb' ? 'en' : 'ckb';
+      const { syncFactNonTextFieldsToLanguage } = await import('./services/aiTranslationService');
       const synced = await syncFactNonTextFieldsToLanguage(updatedFact, otherLang).catch((err) => {
         console.error(`Failed to sync relations to ${otherLang}:`, err);
         return false;
@@ -1068,6 +1122,9 @@ export default function App() {
   const handleConfirmCrossLangSync = async () => {
     if (!crossLangSyncTarget) return;
     const targetLang: AppLanguage = crossLangSyncTarget.sourceLang === 'ckb' ? 'en' : 'ckb';
+    const { syncFactNonTextFieldsToLanguage, translateFactToLanguageDetailed } = await import(
+      './services/aiTranslationService'
+    );
     if (crossLangSyncTarget.syncMode === 'non_text') {
       await syncFactNonTextFieldsToLanguage(crossLangSyncTarget.fact, targetLang);
     } else {
@@ -1123,7 +1180,8 @@ export default function App() {
       console.error('Failed to save collection to cloud:', err);
     });
     const otherLang: AppLanguage = language === 'ckb' ? 'en' : 'ckb';
-    translateCollectionToLanguage(newCol, otherLang)
+    import('./services/aiTranslationService')
+      .then(({ translateCollectionToLanguage }) => translateCollectionToLanguage(newCol, otherLang))
       .then((translatedCol) => saveCollectionToCloud(translatedCol, otherLang))
       .catch((err) => console.warn(`Failed to sync new collection to ${otherLang}:`, err));
   };
@@ -1143,7 +1201,10 @@ export default function App() {
       Boolean(prevCol) &&
       prevCol?.name !== updatedCol.name &&
       prevCol?.nameEn === updatedCol.nameEn;
-    translateCollectionToLanguage(updatedCol, otherLang, shouldForceRetranslate)
+    import('./services/aiTranslationService')
+      .then(({ translateCollectionToLanguage }) =>
+        translateCollectionToLanguage(updatedCol, otherLang, shouldForceRetranslate)
+      )
       .then((translatedCol) => saveCollectionToCloud(translatedCol, otherLang))
       .catch((err) => console.warn(`Failed to sync updated collection to ${otherLang}:`, err));
   };
@@ -1162,6 +1223,55 @@ export default function App() {
       console.warn(`Failed to cascade delete collection from ${otherLang}:`, err);
     });
   };
+
+  const handleSelectFactFromDirectory = useCallback(
+    (fact: FactItem) => {
+      handleEnterMap();
+      handleSelectFact(fact);
+      setIsMenuOpen(false);
+    },
+    [handleEnterMap, handleSelectFact]
+  );
+
+  const handleSendToTelegramStable = useCallback(
+    (fact: FactItem) => {
+      triggerTelegramBroadcast(fact, language, {
+        force: true,
+        broadcastKind: 'existing',
+      });
+    },
+    [triggerTelegramBroadcast, language]
+  );
+
+  const handleFactsLocationsFixed = useCallback(
+    (updatedList: FactItem[]) => {
+      const updatedById = new Map(updatedList.map((f) => [f.id, f]));
+      setFacts((prev) => prev.map((f) => updatedById.get(f.id) || f));
+      setSelectedFact((prev) => (prev && updatedById.get(prev.id)) || prev);
+      setDetailFact((prev) => (prev && updatedById.get(prev.id)) || prev);
+      showSyncToast(
+        language === 'en'
+          ? `Dispersed ${updatedList.length} overlapping map pins ✓`
+          : `${updatedList.length} پۆینتی تێکەڵبوو بەسەر پارێزگاکاندا پەرت کران ✓`
+      );
+    },
+    [language, showSyncToast]
+  );
+
+  const handleFactsDatesFixed = useCallback(
+    (updatedList: FactItem[]) => {
+      const updatedById = new Map(updatedList.map((f) => [f.id, f]));
+      setFacts((prev) => prev.map((f) => updatedById.get(f.id) || f));
+      setSelectedFact((prev) => (prev && updatedById.get(prev.id)) || prev);
+      setDetailFact((prev) => (prev && updatedById.get(prev.id)) || prev);
+      showSyncToast(
+        language === 'en'
+          ? `Repaired ${updatedList.length} date & century entries ✓`
+          : `${updatedList.length} سەدە و مێژوو بە سەرکەوتوویی چاک کرانەوە ✓`
+      );
+    },
+    [language, showSyncToast]
+  );
 
   const pendingSubmissionsCount = photoSubmissions.filter((s) => s.status === 'pending').length;
   const activeWorkspaceView: AppWorkspaceView = isHeroOpen
@@ -1184,57 +1294,63 @@ export default function App() {
           activeView={activeWorkspaceView}
           onSelectView={handleSelectWorkspaceView}
           onOpenHero={handleReturnToHero}
-          onOpenSettings={() => setIsSettingsOpen(true)}
+          onOpenSettings={handleOpenSettings}
           factsCount={facts.length}
         />
       )}
 
       {/* Main Screen Workspace */}
       <main className="relative flex-1 min-h-0 w-full h-full overflow-hidden">
-        {/* Full Viewport Interactive Kurdish Clean Dark Map (mounted only after leaving Hero) */}
+        {/* Full Viewport Interactive Kurdish Clean Dark Map (lazy-loaded & mounted only after leaving Hero) */}
         {hasEnteredWorkspace && (
-          <KurdishDarkLeafletMap
-            facts={facts}
-            selectedFact={selectedFact}
-            onSelectFact={handleSelectFact}
-            onDeselectFact={handleDeselectFact}
-            onOpenDetail={handleOpenDetail}
-            showAllMarkers={showAllMarkers}
-            setShowAllMarkers={setShowAllMarkers}
-            showPolygon={showPolygon}
-            setShowPolygon={setShowPolygon}
-            onOpenHero={handleReturnToHero}
-            onOpenSettings={() => setIsSettingsOpen(true)}
-            mapMode={mapMode}
-            setMapMode={setMapMode}
-            onOpenMenu={handleOpenMenu}
-            onOpenJourney={handleOpenJourney}
-            onOpenTheme={() => {
-              setIsThemeModalOpen(true);
-            }}
-            activeTagFilter={selectedCategory}
-            setActiveTagFilter={setSelectedCategory}
-            selectedProvince={selectedProvince}
-            onSelectProvince={handleProvinceChange}
-            selectedYear={selectedYear}
-            onYearChange={setSelectedYear}
-            isAdmin={isAdmin}
-            onTriggerAdminPin={() => {
-              setIsAdminPinModalOpen(true);
-            }}
-            onOpenAddFact={handleOpenAddFact}
-            onOpenSubmittedPhotos={() => setIsSubmittedPhotosOpen(true)}
-            pendingSubmissionsCount={pendingSubmissionsCount}
-            onLogoutAdmin={handleAdminLogout}
-            isPickingLocation={isPickingLocation}
-            onPickLocation={handlePickLocationOnMap}
-            onCancelPickLocation={handleCancelPickLocation}
-            pickedCoords={pickedCoords}
-            onReplayIntro={handleReplayIntro}
-            playMapIntro={showIntro}
-            onMapIntroComplete={handleMapIntroComplete}
-            externalFlyTo={externalFlyTo}
-          />
+          <React.Suspense
+            fallback={
+              <div
+                className={`w-full h-full ${
+                  colorMode === 'light' ? 'bg-[#f7f6f2]' : 'bg-[#05070e]'
+                }`}
+              />
+            }
+          >
+            <KurdishDarkLeafletMap
+              facts={facts}
+              selectedFact={selectedFact}
+              onSelectFact={handleSelectFact}
+              onDeselectFact={handleDeselectFact}
+              onOpenDetail={handleOpenDetail}
+              showAllMarkers={showAllMarkers}
+              setShowAllMarkers={setShowAllMarkers}
+              showPolygon={showPolygon}
+              setShowPolygon={setShowPolygon}
+              onOpenHero={handleReturnToHero}
+              onOpenSettings={handleOpenSettings}
+              mapMode={mapMode}
+              setMapMode={setMapMode}
+              onOpenMenu={handleOpenMenu}
+              onOpenJourney={handleOpenJourney}
+              onOpenTheme={handleOpenTheme}
+              activeTagFilter={selectedCategory}
+              setActiveTagFilter={setSelectedCategory}
+              selectedProvince={selectedProvince}
+              onSelectProvince={handleProvinceChange}
+              selectedYear={selectedYear}
+              onYearChange={setSelectedYear}
+              isAdmin={isAdmin}
+              onTriggerAdminPin={handleTriggerAdminPin}
+              onOpenAddFact={handleOpenAddFact}
+              onOpenSubmittedPhotos={handleOpenSubmittedPhotos}
+              pendingSubmissionsCount={pendingSubmissionsCount}
+              onLogoutAdmin={handleAdminLogout}
+              isPickingLocation={isPickingLocation}
+              onPickLocation={handlePickLocationOnMap}
+              onCancelPickLocation={handleCancelPickLocation}
+              pickedCoords={pickedCoords}
+              onReplayIntro={handleReplayIntro}
+              playMapIntro={showIntro}
+              onMapIntroComplete={handleMapIntroComplete}
+              externalFlyTo={externalFlyTo}
+            />
+          </React.Suspense>
         )}
 
         {/* Workspace View for Archive Directory (پێڕست) */}
@@ -1244,66 +1360,44 @@ export default function App() {
               colorMode === 'light' ? 'bg-[#f7f6f2] text-slate-900' : 'bg-[#030611] text-slate-100'
             }`}
           >
-            <FactsList
-              facts={facts}
-              selectedFact={selectedFact}
-              onSelectFact={(fact) => {
-                handleEnterMap();
-                handleSelectFact(fact);
-                setIsMenuOpen(false);
-              }}
-              onOpenDetail={handleOpenDetail}
-              collections={collections}
-              selectedCollectionId={selectedCategory}
-              onSelectCollection={setSelectedCategory}
-              activeCategory={selectedCategory}
-              onSelectCategory={setSelectedCategory}
-              selectedProvince={selectedProvince}
-              onSelectProvince={handleProvinceChange}
-              isAdmin={isAdmin}
-              translatedFactIds={translatedFactIds}
-              onOpenAddFact={handleOpenAddFact}
-              onOpenSubmittedPhotos={() => setIsSubmittedPhotosOpen(true)}
-              pendingSubmissionsCount={pendingSubmissionsCount}
-              onOpenEditFact={handleOpenEditFact}
-              onSendToTelegram={
-                isAdmin
-                  ? (fact: FactItem) =>
-                      triggerTelegramBroadcast(fact, language, {
-                        force: true,
-                        broadcastKind: 'existing',
-                      })
-                  : undefined
+            <React.Suspense
+              fallback={
+                <div
+                  className={`w-full h-full ${
+                    colorMode === 'light' ? 'bg-[#f7f6f2]' : 'bg-[#030611]'
+                  }`}
+                />
               }
-              onOpenCollectionManager={() => setIsCollectionManagerOpen(true)}
-              onOpenTheme={() => setIsThemeModalOpen(true)}
-              onOpenHero={handleReturnToHero}
-              onClose={handleCloseMenu}
-              onLogoutAdmin={handleAdminLogout}
-              onFactsLocationsFixed={(updatedList) => {
-                const updatedById = new Map(updatedList.map((f) => [f.id, f]));
-                setFacts((prev) => prev.map((f) => updatedById.get(f.id) || f));
-                setSelectedFact((prev) => (prev && updatedById.get(prev.id)) || prev);
-                setDetailFact((prev) => (prev && updatedById.get(prev.id)) || prev);
-                showSyncToast(
-                  language === 'en'
-                    ? `Dispersed ${updatedList.length} overlapping map pins ✓`
-                    : `${updatedList.length} پۆینتی تێکەڵبوو بەسەر پارێزگاکاندا پەرت کران ✓`
-                );
-              }}
-              onFactsDatesFixed={(updatedList) => {
-                const updatedById = new Map(updatedList.map((f) => [f.id, f]));
-                setFacts((prev) => prev.map((f) => updatedById.get(f.id) || f));
-                setSelectedFact((prev) => (prev && updatedById.get(prev.id)) || prev);
-                setDetailFact((prev) => (prev && updatedById.get(prev.id)) || prev);
-                showSyncToast(
-                  language === 'en'
-                    ? `Repaired ${updatedList.length} date & century entries ✓`
-                    : `${updatedList.length} سەدە و مێژوو بە سەرکەوتوویی چاک کرانەوە ✓`
-                );
-              }}
-              initialSearchTerm={directorySearchTerm}
-            />
+            >
+              <FactsList
+                facts={facts}
+                selectedFact={selectedFact}
+                onSelectFact={handleSelectFactFromDirectory}
+                onOpenDetail={handleOpenDetail}
+                collections={collections}
+                selectedCollectionId={selectedCategory}
+                onSelectCollection={setSelectedCategory}
+                activeCategory={selectedCategory}
+                onSelectCategory={setSelectedCategory}
+                selectedProvince={selectedProvince}
+                onSelectProvince={handleProvinceChange}
+                isAdmin={isAdmin}
+                translatedFactIds={translatedFactIds}
+                onOpenAddFact={handleOpenAddFact}
+                onOpenSubmittedPhotos={handleOpenSubmittedPhotos}
+                pendingSubmissionsCount={pendingSubmissionsCount}
+                onOpenEditFact={handleOpenEditFact}
+                onSendToTelegram={isAdmin ? handleSendToTelegramStable : undefined}
+                onOpenCollectionManager={handleOpenCollectionManager}
+                onOpenTheme={handleOpenTheme}
+                onOpenHero={handleReturnToHero}
+                onClose={handleCloseMenu}
+                onLogoutAdmin={handleAdminLogout}
+                onFactsLocationsFixed={handleFactsLocationsFixed}
+                onFactsDatesFixed={handleFactsDatesFixed}
+                initialSearchTerm={directorySearchTerm}
+              />
+            </React.Suspense>
           </div>
         )}
 
@@ -1484,7 +1578,7 @@ export default function App() {
           onEnterMap={handleEnterMap}
           onOpenJourney={handleOpenJourney}
           onOpenMenu={handleOpenMenu}
-          onOpenSettings={() => setIsSettingsOpen(true)}
+          onOpenSettings={handleOpenSettings}
           onSelectFactFromHero={handleSelectFactFromHero}
           onSearchToDirectory={handleSearchToDirectory}
         />
@@ -1633,17 +1727,29 @@ export default function App() {
                     if (!ckbSource) {
                       throw new Error('Kurdish source entry not found.');
                     }
+                    const { translateFactToLanguageDetailed } = await import(
+                      './services/aiTranslationService'
+                    );
                     const outcome = await translateFactToLanguageDetailed(ckbSource, 'en');
                     setUntranslatedTopicNotice(null);
                     setDetailFact(outcome.fact);
                     setSelectedFact(outcome.fact);
                   } catch (err) {
+                    let formattedError = 'Translation failed';
+                    try {
+                      const { formatTranslationError } = await import(
+                        './services/aiTranslationService'
+                      );
+                      formattedError = formatTranslationError(err, language);
+                    } catch {
+                      formattedError = err instanceof Error ? err.message : String(err);
+                    }
                     setUntranslatedTopicNotice((prev) =>
                       prev
                         ? {
                             ...prev,
                             translating: false,
-                            error: formatTranslationError(err, language),
+                            error: formattedError,
                           }
                         : null
                     );

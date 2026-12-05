@@ -246,6 +246,22 @@ export function subscribeToTranslatedFactIds(
 /**
  * Real-time subscription to cloud facts across all users worldwide (strictly separated per language)
  */
+function computeFactsFingerprint(list: FactItem[]): string {
+  if (list.length === 0) return '0';
+  let hash = 2166136261;
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i];
+    const s = `${f.id}|${f.name}|${f.lat}|${f.lng}|${f.year || ''}|${f.century || ''}|${f.category || ''}|${f.imageUrl || ''}|${f.relatedFactIds?.length || 0}|${f.additionalNotes?.length || 0}|${(f as any).updatedAt || 0}`;
+    for (let j = 0; j < s.length; j++) {
+      hash ^= s.charCodeAt(j);
+      hash = Math.imul(hash, 16777619);
+    }
+  }
+  return `${list.length}:${hash >>> 0}`;
+}
+
+const lastSnapshotFingerprintByLang = new Map<AppLanguage, string>();
+
 export function subscribeToCloudFacts(
   onUpdate: (facts: FactItem[]) => void,
   lang: AppLanguage = 'ckb'
@@ -275,8 +291,13 @@ export function subscribeToCloudFacts(
             ? mergeEnglishFactsWithCloud(cloudList)
             : mergeFactsWithCloud(cloudList);
 
-        saveStoredFacts(finalFacts, lang);
-        onUpdate(finalFacts);
+        const nextFingerprint = computeFactsFingerprint(finalFacts);
+        const prevFingerprint = lastSnapshotFingerprintByLang.get(lang);
+        if (prevFingerprint !== nextFingerprint) {
+          lastSnapshotFingerprintByLang.set(lang, nextFingerprint);
+          saveStoredFacts(finalFacts, lang, { defer: true });
+          onUpdate(finalFacts);
+        }
       },
       (error) => {
         console.warn(`Realtime facts sync error (${lang}), using cached facts:`, error);

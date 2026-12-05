@@ -35,7 +35,7 @@ interface RulerMark {
   isFactYear?: boolean;
 }
 
-export const TimelineSlider: React.FC<Props> = ({
+const TimelineSliderInner: React.FC<Props> = ({
   facts,
   selectedYear,
   onYearChange,
@@ -70,6 +70,18 @@ export const TimelineSlider: React.FC<Props> = ({
   const isProgrammaticScrollRef = useRef(true);
   const programmaticScrollTimerRef = useRef<any>(null);
   const scrollDebounceTimerRef = useRef<any>(null);
+  const scrollRafIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafIdRef.current !== null) {
+        cancelAnimationFrame(scrollRafIdRef.current);
+      }
+      if (scrollDebounceTimerRef.current) {
+        clearTimeout(scrollDebounceTimerRef.current);
+      }
+    };
+  }, []);
 
   // Mouse Drag state for desktop ruler scrubbing
   const [isDragging, setIsDragging] = useState(false);
@@ -368,9 +380,15 @@ export const TimelineSlider: React.FC<Props> = ({
     if (!isPhysicallyInteractingRef.current && !isDragging) return;
 
     isUserInteractingRef.current = true;
-    const detectedYear = getYearAtNeedle();
-    if (detectedYear !== null) {
-      setScrubYear(detectedYear);
+    if (scrollRafIdRef.current === null) {
+      scrollRafIdRef.current = requestAnimationFrame(() => {
+        scrollRafIdRef.current = null;
+        if (isProgrammaticScrollRef.current || !rulerContainerRef.current) return;
+        const detectedYear = getYearAtNeedle();
+        if (detectedYear !== null) {
+          setScrubYear(detectedYear);
+        }
+      });
     }
 
     // Debounce pushing year to parent to prevent layout thrashing and setState-in-render
@@ -798,3 +816,5 @@ export const TimelineSlider: React.FC<Props> = ({
     </div>
   );
 };
+
+export const TimelineSlider = React.memo(TimelineSliderInner);

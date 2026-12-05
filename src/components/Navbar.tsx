@@ -27,7 +27,7 @@ interface Props {
 
 const KURD_MAP_ICON = '/pwa-192x192.png';
 
-export const Navbar: React.FC<Props> = ({
+const NavbarInner: React.FC<Props> = ({
   activeView,
   onSelectView,
   onOpenHero,
@@ -195,7 +195,9 @@ export const Navbar: React.FC<Props> = ({
   );
 };
 
-export const MobileBottomNav: React.FC<{
+export const Navbar = React.memo(NavbarInner);
+
+const MobileBottomNavInner: React.FC<{
   activeView: AppWorkspaceView;
   onSelectView: (view: AppWorkspaceView) => void;
   onOpenHero: () => void;
@@ -255,3 +257,5 @@ export const MobileBottomNav: React.FC<{
     </nav>
   );
 };
+
+export const MobileBottomNav = React.memo(MobileBottomNavInner);

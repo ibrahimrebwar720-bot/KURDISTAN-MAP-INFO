@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useMemo, useCallback, useDeferredValue } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { FactItem, GREAT_KURDISTAN_POLYGON } from '../data/kurdishHistoryData';
@@ -241,7 +241,7 @@ export const TAG_FILTER_OPTIONS = [
   },
 ];
 
-export const KurdishDarkLeafletMap: React.FC<Props> = ({
+const KurdishDarkLeafletMapInner: React.FC<Props> = ({
   facts,
   selectedFact,
   onSelectFact,
@@ -285,6 +285,10 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const currentTileUrlRef = useRef<string>('');
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const markerPoolRef = useRef<Map<number, { marker: L.CircleMarker; fact: FactItem; sig: string }>>(new Map());
+  const sharedTooltipRef = useRef<L.Tooltip | null>(null);
+  const onSelectFactRef = useRef(onSelectFact);
+  onSelectFactRef.current = onSelectFact;
   const selectedMarkerLayerRef = useRef<L.LayerGroup | null>(null);
   const provincesCanvasRendererRef = useRef<L.Canvas | null>(null);
   const vectorCanvasRendererRef = useRef<L.Canvas | null>(null);
@@ -771,6 +775,8 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
       allProvincesLayerRef.current = null;
       provinceLabelsLayerRef.current = null;
       markersLayerRef.current = null;
+      markerPoolRef.current.clear();
+      sharedTooltipRef.current = null;
       selectedMarkerLayerRef.current = null;
       provincesCanvasRendererRef.current = null;
       vectorCanvasRendererRef.current = null;
@@ -934,7 +940,6 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
               ? [prov.polygon]
               : null;
 
-          const isSelectedProv = activeProvince === prov.id;
           const fillTint = shadePalette[idx % shadePalette.length];
 
           if (rings) {
@@ -943,10 +948,10 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
               renderer: provRenderer,
               smoothFactor: 1.5,
               color: borderColor,
-              weight: isSelectedProv ? 1.5 : 0.9,
-              opacity: isSelectedProv ? 0.8 : isLight ? 0.55 : 0.42,
+              weight: 0.9,
+              opacity: isLight ? 0.55 : 0.42,
               fillColor: fillTint,
-              fillOpacity: isSelectedProv ? 0 : isLight ? 0.08 : 0.055,
+              fillOpacity: isLight ? 0.08 : 0.055,
               interactive: false,
             });
             allProvincesLayerRef.current?.addLayer(innerPoly);
@@ -993,7 +998,7 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
 
       polygonLayerRef.current = polygon;
     }
-  }, [showPolygon, activeProvince, theme.primaryColor, colorMode, language]);
+  }, [showPolygon, theme.primaryColor, colorMode, language]);
 
   // Show 38 province labels only at overview-to-regional zooms so detail views remain uncluttered
   useEffect(() => {
@@ -1054,6 +1059,8 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
     }
   }, [activeProvince]);
 
+  const deferredYear = useDeferredValue(selectedYear);
+
   // Filter facts based on Principality Focus Isolation, Category Tag, Province, and Active Year
   const visibleFacts = useMemo(() => {
     let list = facts;
@@ -1074,27 +1081,39 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
       list = filterFactsByProvince(list, activeProvince);
     }
 
-    // 3. Active Year Filter
-    if (selectedYear !== 'all') {
-      list = filterFactsByActiveYear(list, selectedYear);
+    // 3. Active Year Filter (deferred during fast timeline scrubbing)
+    if (deferredYear !== 'all') {
+      list = filterFactsByActiveYear(list, deferredYear);
     }
 
     return list;
-  }, [facts, isPrincipalityFocusActive, relatedFactIdsSet, activeTagFilter, activeProvince, selectedYear, provinceCacheTick]);
+  }, [facts, isPrincipalityFocusActive, relatedFactIdsSet, activeTagFilter, activeProvince, deferredYear, provinceCacheTick]);
 
-  // Update Base Markers (Canvas circleMarkers - points only)
+  // Pooled Canvas circleMarkers + 1 shared hover Tooltip (avoids destroying/recreating 350+ markers per filter/year change)
   useEffect(() => {
     const map = mapInstanceRef.current;
     const markersLayer = markersLayerRef.current;
     if (!map || !markersLayer) return;
 
-    markersLayer.clearLayers();
-
     if (!showAllMarkers) {
+      if (sharedTooltipRef.current) {
+        map.closeTooltip(sharedTooltipRef.current);
+      }
+      markersLayer.clearLayers();
       return;
     }
 
+    if (!sharedTooltipRef.current) {
+      sharedTooltipRef.current = L.tooltip({
+        direction: 'top',
+        offset: [0, -6],
+        opacity: 0.95,
+      });
+    }
+
+    const pool = markerPoolRef.current;
     const canvasRenderer = vectorCanvasRendererRef.current || undefined;
+    const nextIds = new Set<number>();
 
     visibleFacts.forEach((fact) => {
       const lat = Number(fact.lat);
@@ -1110,8 +1129,24 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
         return;
       }
 
+      nextIds.add(fact.id);
       const catInfo = getCategoryInfo(fact, language);
       const tagColor = catInfo.color;
+      const sig = `${lat}:${lng}:${tagColor}`;
+      const existing = pool.get(fact.id);
+
+      if (existing) {
+        existing.fact = fact;
+        if (existing.sig !== sig) {
+          existing.marker.setLatLng([lat, lng]);
+          existing.marker.setStyle({ fillColor: tagColor });
+          existing.sig = sig;
+        }
+        if (!markersLayer.hasLayer(existing.marker)) {
+          markersLayer.addLayer(existing.marker);
+        }
+        return;
+      }
 
       try {
         const circle = L.circleMarker([lat, lng], {
@@ -1124,26 +1159,44 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
           fillOpacity: 0.95,
         });
 
-        if (fact.name) {
-          circle.bindTooltip(escapeHtml(fact.name), {
-            direction: 'top',
-            offset: [0, -6],
-            opacity: 0.95,
-          });
-        }
+        const entry = { marker: circle, fact, sig };
+        pool.set(fact.id, entry);
+
+        circle.on('mouseover', () => {
+          const tip = sharedTooltipRef.current;
+          const activeFact = entry.fact;
+          if (tip && activeFact.name) {
+            tip.setLatLng(circle.getLatLng()).setContent(escapeHtml(activeFact.name));
+            map.openTooltip(tip);
+          }
+        });
+
+        circle.on('mouseout', () => {
+          const tip = sharedTooltipRef.current;
+          if (tip) {
+            map.closeTooltip(tip);
+          }
+        });
 
         circle.on('click', (e) => {
           if (e && e.originalEvent) {
             L.DomEvent.stopPropagation(e);
           }
           setIsPrincipalityFocusActive(true);
-          onSelectFact(fact);
+          onSelectFactRef.current(entry.fact);
           setShowQuickSummary(true);
         });
 
         markersLayer.addLayer(circle);
       } catch (err) {
         console.warn('Failed to add canvas marker:', err);
+      }
+    });
+
+    // Remove hidden markers from the layer without destroying their pooled instances
+    pool.forEach((entry, id) => {
+      if (!nextIds.has(id) && markersLayer.hasLayer(entry.marker)) {
+        markersLayer.removeLayer(entry.marker);
       }
     });
   }, [visibleFacts, showAllMarkers, language]);
@@ -1679,8 +1732,11 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
             isDark ? 'border-white/20' : 'border-slate-300'
           }`}>
             <span
-              className="w-2 h-2 rounded-full animate-ping shrink-0"
-              style={{ backgroundColor: getAccessibleCategoryColor(currentFilterObj.color, isDark) }}
+              className="w-2 h-2 rounded-full shrink-0 shadow-[0_0_8px_currentColor]"
+              style={{
+                backgroundColor: getAccessibleCategoryColor(currentFilterObj.color, isDark),
+                color: getAccessibleCategoryColor(currentFilterObj.color, isDark),
+              }}
             />
             <FilterIconComponent
               className="w-3.5 h-3.5 shrink-0"
@@ -1717,7 +1773,11 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
           <div className={`pointer-events-auto flex items-center gap-2 px-3.5 py-1.5 rounded-full liquid-glass-dock border shadow-lg animate-fade-in text-start ${
             isDark ? 'border-amber-400/50' : 'border-amber-500/50'
           }`}>
-            <span className={`w-2 h-2 rounded-full animate-ping shrink-0 ${isDark ? 'bg-amber-400' : 'bg-amber-600'}`} />
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                isDark ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]' : 'bg-amber-600'
+              }`}
+            />
             <Crown className={`w-4 h-4 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
             <span className={`text-xs font-bold font-heading truncate max-w-[160px] sm:max-w-xs ${
               isDark ? 'text-white' : 'text-slate-900'
@@ -2428,3 +2488,5 @@ export const KurdishDarkLeafletMap: React.FC<Props> = ({
     </div>
   );
 };
+
+export const KurdishDarkLeafletMap = React.memo(KurdishDarkLeafletMapInner);

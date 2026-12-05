@@ -810,6 +810,14 @@ export function getCachedGoogleProvince(lat: number, lng: number): CachedGoogleP
   return map[getCoordCacheKey(lat, lng)] || null;
 }
 
+let provinceMatchCacheEpoch = 0;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('google-province-cache-updated', () => {
+    provinceMatchCacheEpoch += 1;
+  });
+}
+
 export function setCachedGoogleProvince(
   lat: number,
   lng: number,
@@ -821,6 +829,7 @@ export function setCachedGoogleProvince(
     ...entry,
     cachedAt: Date.now(),
   };
+  provinceMatchCacheEpoch += 1;
   try {
     // Keep cache compact (max ~800 entries)
     const keys = Object.keys(map);
@@ -2126,10 +2135,7 @@ function resolveOutsideCityFromFact(
   };
 }
 
-export function matchFactToProvince(
-  fact: FactItem,
-  lang: AppLanguage = 'ckb'
-):
+type MatchedProvinceResult =
   | ProvinceItem
   | {
       id: string;
@@ -2143,7 +2149,40 @@ export function matchFactToProvince(
       zoom: number;
       aliases: string[];
     }
-  | null {
+  | null;
+
+const matchFactProvinceCache = new WeakMap<
+  FactItem,
+  Record<string, { sig: string; value: MatchedProvinceResult }>
+>();
+
+export function matchFactToProvince(
+  fact: FactItem,
+  lang: AppLanguage = 'ckb'
+): MatchedProvinceResult {
+  if (!fact) return null;
+
+  const sig = `${provinceMatchCacheEpoch}|${fact.lat}|${fact.lng}|${fact.provinceId || ''}|${fact.region || ''}|${fact.name || ''}|${fact.desc || ''}`;
+  let langMap = matchFactProvinceCache.get(fact);
+  if (langMap) {
+    const cached = langMap[lang];
+    if (cached && cached.sig === sig) {
+      return cached.value;
+    }
+  } else {
+    langMap = {};
+    matchFactProvinceCache.set(fact, langMap);
+  }
+
+  const computed = computeMatchFactToProvince(fact, lang);
+  langMap[lang] = { sig, value: computed };
+  return computed;
+}
+
+function computeMatchFactToProvince(
+  fact: FactItem,
+  lang: AppLanguage = 'ckb'
+): MatchedProvinceResult {
   if (!fact) return null;
 
   const localizedProv = (p: ProvinceItem): ProvinceItem => ({

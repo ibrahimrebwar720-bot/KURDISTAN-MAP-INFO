@@ -331,8 +331,9 @@ function sanitizeFactForLocalStorage(fact: FactItem): FactItem {
   return fact;
 }
 
-export function saveStoredFacts(facts: FactItem[], lang: AppLanguage = 'ckb'): void {
-  const key = getFactsStorageKey(lang);
+const deferredSaveTimers = new Map<string, number>();
+
+function writeStoredFactsNow(facts: FactItem[], key: string): void {
   try {
     const safeFacts = facts.map(sanitizeFactForLocalStorage);
     localStorage.setItem(key, JSON.stringify(safeFacts));
@@ -369,6 +370,42 @@ export function saveStoredFacts(facts: FactItem[], lang: AppLanguage = 'ckb'): v
       }
     }
   }
+}
+
+export function saveStoredFacts(
+  facts: FactItem[],
+  lang: AppLanguage = 'ckb',
+  options?: { defer?: boolean }
+): void {
+  const key = getFactsStorageKey(lang);
+  if (!options?.defer || typeof window === 'undefined') {
+    const pendingId = deferredSaveTimers.get(key);
+    if (pendingId !== undefined) {
+      window.clearTimeout(pendingId);
+      deferredSaveTimers.delete(key);
+    }
+    writeStoredFactsNow(facts, key);
+    return;
+  }
+
+  const prevTimer = deferredSaveTimers.get(key);
+  if (prevTimer !== undefined) {
+    window.clearTimeout(prevTimer);
+  }
+
+  const scheduleWrite = () => {
+    deferredSaveTimers.delete(key);
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback;
+    if (typeof ric === 'function') {
+      ric(() => writeStoredFactsNow(facts, key), { timeout: 1200 });
+    } else {
+      writeStoredFactsNow(facts, key);
+    }
+  };
+
+  const timerId = window.setTimeout(scheduleWrite, 120);
+  deferredSaveTimers.set(key, timerId);
 }
 
 export function saveSingleFact(fact: FactItem, lang: AppLanguage = 'ckb'): FactItem[] {

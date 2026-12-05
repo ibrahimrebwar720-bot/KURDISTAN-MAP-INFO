@@ -49,7 +49,18 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['assets/aistudio/**', 'kimlogo.png'],
+          globIgnores: [
+            'assets/aistudio/**',
+            'kimlogo.png',
+            'pwa-512x512.png',
+            'pwa-maskable-512x512.png',
+            '**/*FactsListAdminModals*',
+            '**/*FactEditorModal*',
+            '**/*SubmittedPhotosModal*',
+            '**/*CollectionManagerModal*',
+            '**/*CrossLangSyncModal*',
+            '**/*TelegramBroadcastUnlockModal*',
+          ],
           navigateFallbackDenylist: [/^\/api\//],
           // Online-first runtime caching strategy for Firestore & Maps data
           runtimeCaching: [
