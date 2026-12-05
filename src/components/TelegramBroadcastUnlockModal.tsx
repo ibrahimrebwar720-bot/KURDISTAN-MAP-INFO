@@ -204,10 +204,15 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
             : 'هێشتا کۆدی سێرڤەر دانەنراوە. ئێستا کۆدێک دیاری بکە بۆ چالاککردنی ناردنی ئۆتۆماتیکی.'
         );
       } else if (errWithCode?.code === 'INVALID_PASSCODE' || errWithCode?.status === 401) {
+        const effectiveMode = errWithCode?.mode ?? mode;
         setError(
-          isEn
-            ? 'Incorrect broadcast passcode. Double-check it or reset it below.'
-            : 'کۆدی ناردن هەڵەیە! تکایە دڵنیابە یان لە خوارەوە کۆدەکە بگۆڕە.'
+          effectiveMode === 'env'
+            ? isEn
+              ? 'Incorrect broadcast passcode. This server uses the ADMIN_PASSCODE secret: if you changed it in Cloudflare Secrets, redeploy your site (note: Cloudflare Secrets do not affect AI Studio preview).'
+              : 'کۆدی ناردن هەڵەیە! ئەم سێرڤەرە کۆدی ADMIN_PASSCODE بەکاردەهێنێت: ئەگەر لە Cloudflare Secrets زیادیشت کردبێت، دەبێت ماڵپەڕەکەت دووبارە دیپلۆی بکەیتەوە (لێرە لە پێشبینینی AI Studio، سێکریتەکانی Cloudflare کار ناکەن).'
+            : isEn
+            ? 'Incorrect broadcast passcode. Another passcode is saved in the database — click below to reset it or send /resetcode to your bot.'
+            : 'کۆدی ناردن هەڵەیە! کۆدێکی تر پێشتر لە بنکەی زانیاری تۆمارکراوە — لە خوارەوە دەتوانیت کۆدەکە بگۆڕیت یان فەرمانی /resetcode بۆ بۆت بنێریت.'
         );
       } else {
         setError(err instanceof Error ? err.message : 'Failed to unlock and send broadcast.');

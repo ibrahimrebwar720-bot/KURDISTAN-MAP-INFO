@@ -264,6 +264,17 @@ function isBotOwner(userId, env = {}) {
   return ownerIds.has(String(userId));
 }
 
+function getEnvAdminPasscode(env = {}) {
+  return String(
+    env.ADMIN_PASSCODE ??
+      env.Admin_Passcode ??
+      env.Admin_passcode ??
+      env.admin_passcode ??
+      env.TELEGRAM_ADMIN_PASSCODE ??
+      ''
+  ).trim();
+}
+
 function stripButtonStyles(payload) {
   if (!payload || typeof payload !== 'object') return payload;
   const rows = payload?.reply_markup?.inline_keyboard;
@@ -1709,7 +1720,7 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
 
         const rawNewCode = text.replace(/^\/(?:setcode|resetcode)(?:@\w+)?/i, '').trim();
         const normalizedCode = normalizePasscodeDigits(rawNewCode);
-        const envPasscode = String(env.ADMIN_PASSCODE || '').trim();
+        const envPasscode = getEnvAdminPasscode(env);
 
         if (!normalizedCode && command === '/resetcode') {
           if (store?.clearAdminPasscode) {
@@ -2112,7 +2123,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
   }
 
   const store = getTelegramStoreFromEnv(env);
-  const envPasscode = String(env.ADMIN_PASSCODE || '').trim();
+  const envPasscode = getEnvAdminPasscode(env);
   const normalizedEnvPasscode = normalizePasscodeDigits(envPasscode);
   const botConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || '').trim());
 
@@ -2208,8 +2219,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
   if (envPasscode) {
     const matchesEnv =
       timingSafeEqualString(rawPasscode, envPasscode) ||
-      (normalizedPasscode !== rawPasscode &&
-        timingSafeEqualString(normalizedPasscode, normalizedEnvPasscode));
+      timingSafeEqualString(normalizedPasscode, normalizedEnvPasscode);
     if (!matchesEnv) {
       return jsonResponse(
         { ok: false, code: 'INVALID_PASSCODE', mode: 'env', error: 'Invalid admin passcode.' },
