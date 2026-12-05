@@ -509,6 +509,111 @@ function scoreFactMatch(fact, queryParts) {
   return score;
 }
 
+function getCharacterBigrams(str) {
+  const s = String(str || '').replace(/\s+/g, '');
+  const map = new Map();
+  if (s.length < 2) {
+    if (s.length === 1) map.set(s, 1);
+    return map;
+  }
+  for (let i = 0; i < s.length - 1; i++) {
+    const bg = s.slice(i, i + 2);
+    map.set(bg, (map.get(bg) || 0) + 1);
+  }
+  return map;
+}
+
+function diceSimilarity(a, b) {
+  const s1 = String(a || '').replace(/\s+/g, '');
+  const s2 = String(b || '').replace(/\s+/g, '');
+  if (!s1 || !s2) return 0;
+  if (s1 === s2) return 1;
+  if (s1.length < 2 || s2.length < 2) {
+    return s1 === s2 ? 1 : 0;
+  }
+  const bg1 = getCharacterBigrams(s1);
+  const bg2 = getCharacterBigrams(s2);
+  let intersections = 0;
+  let total1 = 0;
+  let total2 = 0;
+  for (const v of bg1.values()) total1 += v;
+  for (const v of bg2.values()) total2 += v;
+  for (const [k, count1] of bg1.entries()) {
+    const count2 = bg2.get(k) || 0;
+    if (count2 > 0) intersections += Math.min(count1, count2);
+  }
+  return (2 * intersections) / (total1 + total2);
+}
+
+function boundedLevenshteinDistance(a, b, maxDist = 3) {
+  const s1 = String(a || '');
+  const s2 = String(b || '');
+  if (Math.abs(s1.length - s2.length) > maxDist) return maxDist + 1;
+  const prev = Array.from({ length: s2.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= s1.length; i++) {
+    const curr = [i];
+    let rowMin = i;
+    for (let j = 1; j <= s2.length; j++) {
+      const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
+      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr.push(val);
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    for (let j = 0; j < prev.length; j++) prev[j] = curr[j];
+  }
+  return prev[s2.length];
+}
+
+function scoreFuzzyFactMatch(fact, queryParts) {
+  const { phraseNorm, tokens } = queryParts;
+  const qTarget = toFlexibleKurdish(phraseNorm || tokens.join(' ')).trim();
+  if (!qTarget || qTarget.length < 2) return 0;
+
+  const nameFlex = toFlexibleKurdish(normalizeKurdishSearchText(fact.name));
+  const regionFlex = toFlexibleKurdish(normalizeKurdishSearchText(fact.region));
+  const eraFlex = toFlexibleKurdish(normalizeKurdishSearchText(fact.eraName));
+  if (!nameFlex) return 0;
+
+  // Compare full query against full title and individual title words
+  let bestRatio = diceSimilarity(qTarget, nameFlex);
+  const nameWords = nameFlex.split(/\s+/).filter((w) => w.length >= 3);
+
+  for (const nw of nameWords) {
+    const sim = diceSimilarity(qTarget, nw);
+    if (sim > bestRatio) bestRatio = sim;
+    const dist = boundedLevenshteinDistance(qTarget.replace(/\s+/g, ''), nw, 2);
+    if (dist <= 2 && Math.max(qTarget.length, nw.length) >= 4) {
+      const editRatio = 1 - dist / Math.max(qTarget.length, nw.length);
+      if (editRatio > bestRatio) bestRatio = editRatio;
+    }
+  }
+
+  for (const tok of tokens) {
+    const tokFlex = toFlexibleKurdish(tok);
+    if (tokFlex.length < 3) continue;
+    for (const nw of nameWords) {
+      const sim = diceSimilarity(tokFlex, nw);
+      if (sim > bestRatio) bestRatio = sim;
+      const dist = boundedLevenshteinDistance(tokFlex, nw, 2);
+      if (dist <= 2 && Math.max(tokFlex.length, nw.length) >= 4) {
+        const editRatio = 1 - dist / Math.max(tokFlex.length, nw.length);
+        if (editRatio > bestRatio) bestRatio = editRatio;
+      }
+    }
+  }
+
+  if (regionFlex) {
+    bestRatio = Math.max(bestRatio, diceSimilarity(qTarget, regionFlex) * 0.9);
+  }
+  if (eraFlex) {
+    bestRatio = Math.max(bestRatio, diceSimilarity(qTarget, eraFlex) * 0.85);
+  }
+
+  if (bestRatio < 0.48) return 0;
+  return Math.round(bestRatio * 200);
+}
+
 export function buildTopicSummary(fact, lang = 'ckb', maxChars = 440) {
   const full = String(fact?.fullText || '').trim();
   const desc = String(fact?.desc || '').trim();
@@ -553,11 +658,12 @@ export async function searchEncyclopedia(query, options = {}) {
 
   const queryParts = extractSearchQueryParts(query);
   if (!queryParts.tokens.length && !queryParts.fullNorm) {
-    return { lang: resolvedLang, items: [], totalMatches: 0 };
+    return { lang: resolvedLang, items: [], totalMatches: 0, fuzzySuggested: false };
   }
 
   let catalog = await getEncyclopediaCatalog(resolvedLang, env, { forceRefresh });
   let activeLang = resolvedLang;
+  let fuzzySuggested = false;
 
   let scored = catalog
     .map((fact) => ({ fact, score: scoreFactMatch(fact, queryParts) }))
@@ -565,9 +671,10 @@ export async function searchEncyclopedia(query, options = {}) {
     .sort((a, b) => b.score - a.score || (a.fact.num || a.fact.id) - (b.fact.num || b.fact.id));
 
   // Cross-language fallback if user didn't explicitly force a language and 0 matches found
+  let altCatalog = null;
   if (scored.length === 0 && lang === 'auto') {
     const altLang = resolvedLang === 'en' ? 'ckb' : 'en';
-    const altCatalog = await getEncyclopediaCatalog(altLang, env, { forceRefresh });
+    altCatalog = await getEncyclopediaCatalog(altLang, env, { forceRefresh });
     const altScored = altCatalog
       .map((fact) => ({ fact, score: scoreFactMatch(fact, queryParts) }))
       .filter((entry) => entry.score > 0)
@@ -579,8 +686,32 @@ export async function searchEncyclopedia(query, options = {}) {
     }
   }
 
+  // Fuzzy typo-tolerant suggestion pass when exact/token search yields 0 matches
+  if (scored.length === 0) {
+    const fuzzyPrimary = catalog
+      .map((fact) => ({ fact, score: scoreFuzzyFactMatch(fact, queryParts) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || (a.fact.num || a.fact.id) - (b.fact.num || b.fact.id));
+
+    if (fuzzyPrimary.length > 0) {
+      scored = fuzzyPrimary;
+      fuzzySuggested = true;
+    } else if (altCatalog && altCatalog.length > 0) {
+      const fuzzyAlt = altCatalog
+        .map((fact) => ({ fact, score: scoreFuzzyFactMatch(fact, queryParts) }))
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score || (a.fact.num || a.fact.id) - (b.fact.num || b.fact.id));
+      if (fuzzyAlt.length > 0) {
+        scored = fuzzyAlt;
+        activeLang = resolvedLang === 'en' ? 'ckb' : 'en';
+        fuzzySuggested = true;
+      }
+    }
+  }
+
   return {
     lang: activeLang,
+    fuzzySuggested,
     totalMatches: scored.length,
     items: scored.slice(0, clampedLimit).map((entry) => ({
       ...entry.fact,
@@ -932,3 +1063,115 @@ export async function getTopicsByCategoryPage(categoryId, options = {}) {
     totalItems,
   };
 }
+
+function fnv1aHex(str) {
+  let hash = 0x811c9dc5;
+  const input = String(str || '');
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function extractFacetValue(fact, facetType) {
+  const raw = facetType === 'region' ? String(fact?.region || '') : String(fact?.eraName || '');
+  const trimmed = raw.replace(/\s+/g, ' ').trim();
+  if (!trimmed || trimmed.length < 2) return '';
+  return trimmed;
+}
+
+export async function getEncyclopediaFacets(options = {}) {
+  const { lang = 'ckb', facetType = 'era', env = {} } = options;
+  const normalizedLang = lang === 'en' ? 'en' : 'ckb';
+  const type = facetType === 'region' ? 'region' : 'era';
+  const catalog = await getEncyclopediaCatalog(normalizedLang, env);
+
+  const facetMap = new Map();
+  for (const fact of catalog) {
+    const label = extractFacetValue(fact, type);
+    if (!label) continue;
+    const norm = toFlexibleKurdish(normalizeKurdishSearchText(label));
+    if (!norm) continue;
+    const existing = facetMap.get(norm);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      facetMap.set(norm, {
+        key: fnv1aHex(`${type}:${norm}`),
+        norm,
+        name: label,
+        count: 1,
+      });
+    }
+  }
+
+  return Array.from(facetMap.values())
+    .filter((f) => f.count > 0)
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+export async function getTopicsByFacetPage(facetType, facetKey, options = {}) {
+  const { lang = 'ckb', page = 0, pageSize = 8, env = {} } = options;
+  const normalizedLang = lang === 'en' ? 'en' : 'ckb';
+  const type = facetType === 'region' ? 'region' : 'era';
+  const safePageSize = Math.max(4, Math.min(12, Number(pageSize) || 8));
+
+  const [catalog, facets] = await Promise.all([
+    getEncyclopediaCatalog(normalizedLang, env),
+    getEncyclopediaFacets({ lang: normalizedLang, facetType: type, env }),
+  ]);
+
+  const selectedFacet = facets.find((f) => f.key === String(facetKey)) || facets[0] || null;
+  if (!selectedFacet) {
+    return { facet: null, items: [], page: 0, totalPages: 1, totalItems: 0 };
+  }
+
+  const filtered = catalog.filter((fact) => {
+    const label = extractFacetValue(fact, type);
+    if (!label) return false;
+    return toFlexibleKurdish(normalizeKurdishSearchText(label)) === selectedFacet.norm;
+  });
+
+  const totalItems = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / safePageSize));
+  const safePage = Math.max(0, Math.min(totalPages - 1, Number(page) || 0));
+  const start = safePage * safePageSize;
+
+  return {
+    facet: selectedFacet,
+    items: filtered.slice(start, start + safePageSize),
+    page: safePage,
+    totalPages,
+    totalItems,
+  };
+}
+
+export async function getTopicAdjacentNeighbors(topicId, options = {}) {
+  const { lang = 'ckb', categoryId = null, env = {} } = options;
+  const numericId = Number(topicId);
+  if (!Number.isFinite(numericId)) return { prev: null, next: null };
+
+  const normalizedLang = lang === 'en' ? 'en' : 'ckb';
+  const catalog = await getEncyclopediaCatalog(normalizedLang, env);
+  if (!catalog.length) return { prev: null, next: null };
+
+  let pool = catalog;
+  if (categoryId && categoryId !== 'all') {
+    const cloudCols = await fetchCustomCollectionsFromFirestore(normalizedLang, env).catch(() => []);
+    const customIdsSet = new Set(cloudCols.map((c) => c.id));
+    const catPool = catalog.filter((f) => resolveCategoryIdForFact(f, customIdsSet) === categoryId);
+    if (catPool.length > 1) pool = catPool;
+  }
+
+  const idx = pool.findIndex((f) => f.id === numericId);
+  if (idx === -1 || pool.length <= 1) return { prev: null, next: null };
+
+  const prev = pool[(idx - 1 + pool.length) % pool.length];
+  const next = pool[(idx + 1) % pool.length];
+  return {
+    prev: prev && prev.id !== numericId ? prev : null,
+    next: next && next.id !== numericId && next.id !== prev?.id ? next : null,
+  };
+}
+

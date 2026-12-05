@@ -4,10 +4,12 @@ import {
   detectQueryLanguage,
   fetchFirestoreFactById,
   getEncyclopediaCategories,
+  getEncyclopediaFacets,
   getLatestTopics,
   getRandomTopic,
   getTopicById,
   getTopicsByCategoryPage,
+  getTopicsByFacetPage,
   invalidateCatalogCache,
   resolveSafePublicImageUrl,
   resolveTopicCategoryId,
@@ -394,15 +396,30 @@ async function callTelegramApi(botToken, method, payload) {
       body: JSON.stringify(bodyPayload),
     });
     try {
-      return await res.json();
+      const json = await res.json();
+      if (!json.ok && !json.error_code && res.status >= 400) {
+        json.error_code = res.status;
+      }
+      return json;
     } catch {
-      return { ok: false, description: `HTTP ${res.status}` };
+      return { ok: false, error_code: res.status, description: `HTTP ${res.status}` };
     }
   };
 
   let currentPayload = payload;
-  let data = await send(currentPayload);
-  if (!data?.ok) {
+  let data = null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    data = await send(currentPayload);
+    if (data?.ok) return data;
+
+    // Handle Telegram flood control (429 Too Many Requests) cleanly
+    if (data?.error_code === 429) {
+      const retryAfterSec = Math.min(Math.max(Number(data?.parameters?.retry_after || 1), 1), 8);
+      await new Promise((resolve) => setTimeout(resolve, retryAfterSec * 1000));
+      continue;
+    }
+
     const desc = String(data?.description || '');
     let retried = false;
     if (currentPayload?.reply_markup?.inline_keyboard && /\bstyle\b/i.test(desc)) {
@@ -413,10 +430,9 @@ async function callTelegramApi(botToken, method, payload) {
       currentPayload = stripEffectId(currentPayload);
       retried = true;
     }
-    if (retried) {
-      data = await send(currentPayload);
-    }
+    if (!retried) break;
   }
+
   return data;
 }
 
@@ -461,7 +477,15 @@ function buildRichMetaLine(fact) {
   return metaParts.join(' · ');
 }
 
-function buildTopicCaptionAndKeyboard(fact, lang, origin, extraMatches = [], backTarget = null, isPhotoCaption = false) {
+function buildTopicCaptionAndKeyboard(
+  fact,
+  lang,
+  origin,
+  extraMatches = [],
+  backTarget = null,
+  isPhotoCaption = false,
+  options = {}
+) {
   const isEn = lang === 'en';
   const directUrl = buildTopicWebsiteUrl(origin, fact.id, lang);
   const resolvedBack = resolveBackTargetString(backTarget, lang);
@@ -506,11 +530,26 @@ function buildTopicCaptionAndKeyboard(fact, lang, origin, extraMatches = [], bac
   const inlineKeyboard = [
     [
       {
-        text: isEn ? '📖 Read Full Details on Website' : '📖 خوێندنەوەی تەواو لە وێبسایت',
+        text: isEn ? '📖 Read Full Website' : '📖 خوێندنەوە لە وێبسایت',
         url: directUrl,
         style: BUTTON_STYLE.SUCCESS,
       },
-    ],
+      options?.showBookmark !== false
+        ? styledButton(
+            {
+              text: options?.isSaved
+                ? isEn
+                  ? '✅ Saved'
+                  : '✅ پاشەکەوتکراوە'
+                : isEn
+                ? '⭐ Save'
+                : '⭐ پاشەکەوت',
+              callback_data: fitCallbackData(`bm:t:${lang}:${fact.id}`, `bm:list:${lang}:0`),
+            },
+            options?.isSaved ? BUTTON_STYLE.SUCCESS : undefined
+          )
+        : null,
+    ].filter(Boolean),
   ];
 
   const alternatives = extraMatches.filter((m) => m.id !== fact.id).slice(0, 3);
@@ -585,8 +624,18 @@ async function sendTopicCardToChat(
   extraMatches = [],
   backTarget = null,
   editTarget = null,
-  effectId = null
+  effectId = null,
+  cardOptions = {}
 ) {
+  let isSaved = Boolean(cardOptions?.isSaved);
+  if (!cardOptions?.isSaved && cardOptions?.store?.isBookmarked && cardOptions?.userId != null) {
+    try {
+      isSaved = await cardOptions.store.isBookmarked(cardOptions.userId, fact.id);
+    } catch {
+      isSaved = false;
+    }
+  }
+
   const hasValidImageUrl = typeof fact.imageUrl === 'string' && /^https?:\/\//i.test(fact.imageUrl);
   const willUseEditText = Boolean(editTarget && editTarget.isTextMessage && editTarget.messageId);
   const { text, inlineKeyboard } = buildTopicCaptionAndKeyboard(
@@ -595,7 +644,11 @@ async function sendTopicCardToChat(
     origin,
     extraMatches,
     backTarget,
-    hasValidImageUrl && !willUseEditText
+    hasValidImageUrl && !willUseEditText,
+    {
+      isSaved,
+      showBookmark: cardOptions?.showBookmark !== false && Number(chatId) > 0,
+    }
   );
 
   // Inside interactive CallbackQuery flows on text messages, use editMessageText
@@ -722,9 +775,13 @@ async function sendLanguageMenu(botToken, chatId, lang, origin, editTarget = nul
   const inlineKeyboard = [
     [
       {
-        text: isEn ? '📚 Topics List (Categories)' : '📚 لیستی بابەتەکان',
+        text: isEn ? '📚 Topics List' : '📚 لیستی بابەتەکان',
         style: BUTTON_STYLE.PRIMARY,
         callback_data: `cats:${lang}`,
+      },
+      {
+        text: isEn ? '⭐ Saved Topics' : '⭐ دڵخوازەکان',
+        callback_data: `bm:list:${lang}:0`,
       },
     ],
     [
@@ -1002,21 +1059,54 @@ async function sendStatsMessage(botToken, chatId, lang, store, editTarget = null
     );
   }
   const groupCount = Number(stats.groups ?? stats.chats ?? 0);
+  const active7d = Number(stats.activeUsers7d ?? 0);
+  const blockedUsers = Number(stats.blockedUsers ?? 0);
+  const ckbUsers = Number(stats.ckbUsers ?? 0);
+  const enUsers = Number(stats.enUsers ?? 0);
+  const totalBookmarks = Number(stats.totalBookmarks ?? 0);
+  const totalBroadcasts = Number(stats.totalBroadcasts ?? 0);
+  const lastB = stats.lastBroadcast;
+
+  const statLines = isEn
+    ? [
+        `👤 Users: <b>${stats.users}</b> (7d active: <b>${active7d}</b> · Blocked: <b>${blockedUsers}</b>)`,
+        `🌐 Languages: ☀️ CKB <b>${ckbUsers}</b> · 🇬🇧 EN <b>${enUsers}</b>`,
+        `👥 Groups: <b>${groupCount}</b> · ⭐ Bookmarks: <b>${totalBookmarks}</b>`,
+        `📣 Broadcasts sent: <b>${totalBroadcasts}</b>`,
+      ]
+    : [
+        `👤 بەکارهێنەران: <b>${stats.users}</b> (چالاکی ٧ ڕۆژ: <b>${active7d}</b> · بلۆک: <b>${blockedUsers}</b>)`,
+        `🌐 زمانەکان: ☀️ کوردی <b>${ckbUsers}</b> · 🇬🇧 ئینگلیزی <b>${enUsers}</b>`,
+        `👥 گرووپەکان: <b>${groupCount}</b> · ⭐ دڵخوازەکان: <b>${totalBookmarks}</b>`,
+        `📣 بڵاوکردنەوەکان: <b>${totalBroadcasts}</b>`,
+      ];
+
+  if (lastB?.fact_id) {
+    const sentSum = Number(lastB.sent_users || 0) + Number(lastB.sent_groups || 0);
+    statLines.push(
+      isEn
+        ? `🕒 Last broadcast: Topic #<b>${lastB.fact_id}</b> (Delivered: <b>${sentSum}</b>)`
+        : `🕒 دوایین بڵاوکردنەوە: بابەت #<b>${lastB.fact_id}</b> (گەیشتووە بە: <b>${sentSum}</b>)`
+    );
+  }
+
   return sendOrEditMessage(
     botToken,
     chatId,
     isEn
       ? [
-          '📊 <b>Bot Live Statistics</b>',
+          '📊 <b>Bot Live Analytics</b>',
           '<i>Owner Dashboard · Cloudflare D1</i>',
+          '✦ ━━━━━━━━━━━━━━ ✦',
           '',
-          richBlockquote(`👤 Users: <b>${stats.users}</b>\n👥 Groups (chat_id): <b>${groupCount}</b>`),
+          richBlockquote(statLines.join('\n')),
         ].join('\n')
       : [
           '📊 <b>ئاماری زیندووی بۆت</b>',
           '<i>داشبۆردی خاوەنی بۆت · Cloudflare D1</i>',
+          '✦ ━━━━━━━━━━━━━━ ✦',
           '',
-          richBlockquote(`👤 بەکارهێنەران: <b>${stats.users}</b>\n👥 گرووپەکان (chat_id): <b>${groupCount}</b>`),
+          richBlockquote(statLines.join('\n')),
         ].join('\n'),
     navKeyboard,
     editTarget,
@@ -1077,6 +1167,19 @@ async function sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarge
     ]);
   }
 
+  buttons.push([
+    {
+      text: isEn ? '🕰 By Era' : '🕰 بەپێی سەردەم',
+      style: BUTTON_STYLE.SUCCESS,
+      callback_data: `facets:${lang}:era:0`,
+    },
+    {
+      text: isEn ? '📍 By Region' : '📍 بەپێی ناوچە',
+      style: BUTTON_STYLE.PRIMARY,
+      callback_data: `facets:${lang}:region:0`,
+    },
+  ]);
+
   for (let i = 0; i < otherCats.length; i += 2) {
     const pair = otherCats.slice(i, i + 2);
     buttons.push(
@@ -1100,6 +1203,257 @@ async function sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarge
   buttons.push(buildNavFooterRow(lang, `menu:${lang}`));
 
   return sendOrEditMessage(botToken, chatId, text, buttons, editTarget, {
+    disable_web_page_preview: true,
+  });
+}
+
+async function sendFacetsMenu(botToken, chatId, lang, facetType, page, origin, env, editTarget = null) {
+  const isEn = lang === 'en';
+  const type = facetType === 'region' ? 'region' : 'era';
+  const typeShort = type === 'region' ? 'r' : 'e';
+  const facets = await getEncyclopediaFacets({ lang, facetType: type, env });
+
+  if (!facets.length) {
+    return sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarget);
+  }
+
+  const pageSize = 10;
+  const totalPages = Math.max(1, Math.ceil(facets.length / pageSize));
+  const safePage = Math.max(0, Math.min(totalPages - 1, Number(page) || 0));
+  const slice = facets.slice(safePage * pageSize, safePage * pageSize + pageSize);
+
+  const title =
+    type === 'region'
+      ? isEn
+        ? '📍 <b>Browse by Historical Region</b>'
+        : '📍 <b>گەڕان بەپێی ناوچە مێژووییەکان</b>'
+      : isEn
+      ? '🕰 <b>Browse by Historical Era</b>'
+      : '🕰 <b>گەڕان بەپێی سەردەمە مێژووییەکان</b>';
+
+  const text = [
+    title,
+    '✦ ━━━━━━━━━━━━━━ ✦',
+    '',
+    richBlockquote(
+      isEn
+        ? `📄 Page <b>${safePage + 1}</b> of <b>${totalPages}</b> · Total: <b>${facets.length}</b> groups\nSelect one below:`
+        : `📄 لاپەڕە <b>${safePage + 1}</b> لە <b>${totalPages}</b> · کۆی گشتی: <b>${facets.length}</b> بەش\nیەکێک لە خوارەوە هەڵبژێرە:`
+    ),
+  ].join('\n');
+
+  const buttons = [];
+  for (let i = 0; i < slice.length; i += 2) {
+    const pair = slice.slice(i, i + 2);
+    buttons.push(
+      pair.map((item, offset) => {
+        const icon = type === 'region' ? '📍' : '🕰';
+        const maxLen = pair.length === 2 ? 18 : 42;
+        const cleanName = item.name.length > maxLen ? `${item.name.slice(0, maxLen - 1)}…` : item.name;
+        return styledButton(
+          {
+            text: `${icon} ${cleanName} (${item.count})`,
+            callback_data: `ft:${lang}:${typeShort}:${item.key}:0`,
+          },
+          (i + offset) % 2 === 0 ? BUTTON_STYLE.PRIMARY : BUTTON_STYLE.SUCCESS
+        );
+      })
+    );
+  }
+
+  const navRow = [];
+  if (safePage > 0) {
+    navRow.push({
+      text: isEn ? '⬅️ Previous' : '⬅️ پێشوو',
+      callback_data: `facets:${lang}:${type}:${safePage - 1}`,
+    });
+  }
+  if (safePage < totalPages - 1) {
+    navRow.push({
+      text: isEn ? 'Next ➡️' : 'دواتر ➡️',
+      style: BUTTON_STYLE.SUCCESS,
+      callback_data: `facets:${lang}:${type}:${safePage + 1}`,
+    });
+  }
+  if (navRow.length > 0) buttons.push(navRow);
+
+  buttons.push(buildNavFooterRow(lang, `cats:${lang}`));
+
+  return sendOrEditMessage(botToken, chatId, text, buttons, editTarget, {
+    disable_web_page_preview: true,
+  });
+}
+
+async function sendFacetTopicsPage(botToken, chatId, lang, facetType, facetKey, page, origin, env, editTarget = null) {
+  const isEn = lang === 'en';
+  const type = facetType === 'region' || facetType === 'r' ? 'region' : 'era';
+  const typeShort = type === 'region' ? 'r' : 'e';
+  const result = await getTopicsByFacetPage(type, facetKey, {
+    lang,
+    page,
+    pageSize: 8,
+    env,
+  });
+
+  if (!result.facet || !result.items.length) {
+    return sendFacetsMenu(botToken, chatId, lang, type, 0, origin, env, editTarget);
+  }
+
+  const { facet, items, totalPages, totalItems } = result;
+  const currentPage = result.page;
+  const icon = type === 'region' ? '📍' : '🕰';
+
+  const lines = [
+    `${icon} <b>${escapeTelegramHtml(facet.name)}</b>`,
+    '✦ ━━━━━━━━━━━━━━ ✦',
+    '',
+    richBlockquote(
+      isEn
+        ? `📄 Page <b>${currentPage + 1}</b> of <b>${totalPages}</b> · 📌 Total: <b>${totalItems}</b> topics`
+        : `📄 لاپەڕە <b>${currentPage + 1}</b> لە <b>${totalPages}</b> · 📌 کۆی گشتی: <b>${totalItems}</b> بابەت`
+    ),
+    '',
+    isEn ? '👇 <i>Tap any topic below to open it:</i>' : '👇 <i>هەر بابەتێک دابگریت پوختەکەیت بۆ دەکاتەوە:</i>',
+  ];
+
+  const buttons = items.map((item, idx) => {
+    const topicIcon = getTopicButtonIcon(item.category || item.tag);
+    const label = item.name.length > 46 ? `${item.name.slice(0, 44)}…` : item.name;
+    return [
+      styledButton(
+        {
+          text: `${topicIcon} ${label}`,
+          callback_data: fitCallbackData(
+            `tp:${lang}:${item.id}:f:${typeShort}:${facet.key}:${currentPage}`,
+            `tp:${lang}:${item.id}`
+          ),
+        },
+        idx % 2 === 0 ? BUTTON_STYLE.PRIMARY : undefined
+      ),
+    ];
+  });
+
+  const navRow = [];
+  if (currentPage > 0) {
+    navRow.push({
+      text: isEn ? '⬅️ Previous' : '⬅️ پێشوو',
+      callback_data: `ft:${lang}:${typeShort}:${facet.key}:${currentPage - 1}`,
+    });
+  }
+  if (currentPage < totalPages - 1) {
+    navRow.push({
+      text: isEn ? 'Next ➡️' : 'دواتر ➡️',
+      style: BUTTON_STYLE.SUCCESS,
+      callback_data: `ft:${lang}:${typeShort}:${facet.key}:${currentPage + 1}`,
+    });
+  }
+  if (navRow.length > 0) buttons.push(navRow);
+
+  buttons.push(buildNavFooterRow(lang, `facets:${lang}:${type}:0`));
+
+  return sendOrEditMessage(botToken, chatId, lines.join('\n'), buttons, editTarget, {
+    disable_web_page_preview: true,
+  });
+}
+
+async function sendBookmarksMenu(botToken, chatId, userId, lang, page, store, editTarget = null) {
+  const isEn = lang === 'en';
+  const savedItems = (await store?.listBookmarks?.(userId, 40).catch(() => [])) || [];
+
+  if (!savedItems.length) {
+    const emptyText = isEn
+      ? [
+          '⭐ <b>Saved Topics (Bookmarks)</b>',
+          '✦ ━━━━━━━━━━━━━━ ✦',
+          '',
+          richBlockquote(
+            'You have no saved topics yet.\nOpen any historical topic and tap <b>⭐ Save</b> to keep it here for quick reading.'
+          ),
+        ].join('\n')
+      : [
+          '⭐ <b>دڵخوازەکان (بابەتە پاشەکەوتکراوەکان)</b>',
+          '✦ ━━━━━━━━━━━━━━ ✦',
+          '',
+          richBlockquote(
+            'هێشتا هیچ بابەتێکت پاشەکەوت نەکردووە.\nهەر بابەتێکی مێژوویی دەکەیتەوە، دوگمەی <b>⭐ پاشەکەوت</b> دابگرە تا لێرە بۆت کۆببێتەوە.'
+          ),
+        ].join('\n');
+
+    return sendOrEditMessage(
+      botToken,
+      chatId,
+      emptyText,
+      [
+        [
+          {
+            text: isEn ? '📚 Browse Topics' : '📚 گەڕان لە بابەتەکان',
+            style: BUTTON_STYLE.PRIMARY,
+            callback_data: `cats:${lang}`,
+          },
+          {
+            text: isEn ? '🎲 Random Topic' : '🎲 بابەتی هەڕەمەکی',
+            style: BUTTON_STYLE.SUCCESS,
+            callback_data: `random:${lang}`,
+          },
+        ],
+        buildNavFooterRow(lang, `menu:${lang}`),
+      ],
+      editTarget,
+      { disable_web_page_preview: true }
+    );
+  }
+
+  const pageSize = 8;
+  const totalPages = Math.max(1, Math.ceil(savedItems.length / pageSize));
+  const safePage = Math.max(0, Math.min(totalPages - 1, Number(page) || 0));
+  const slice = savedItems.slice(safePage * pageSize, safePage * pageSize + pageSize);
+
+  const lines = [
+    isEn ? '⭐ <b>Your Saved Topics</b>' : '⭐ <b>بابەتە دڵخوازەکانت</b>',
+    '✦ ━━━━━━━━━━━━━━ ✦',
+    '',
+    richBlockquote(
+      isEn
+        ? `📄 Page <b>${safePage + 1}</b> of <b>${totalPages}</b> · 📌 Saved: <b>${savedItems.length}</b>`
+        : `📄 لاپەڕە <b>${safePage + 1}</b> لە <b>${totalPages}</b> · 📌 پاشەکەوتکراو: <b>${savedItems.length}</b>`
+    ),
+    '',
+    isEn ? '👇 <i>Tap any saved topic below to open it:</i>' : '👇 <i>هەر بابەتێک دابگریت دەیکاتەوە:</i>',
+  ];
+
+  const buttons = slice.map((item, idx) => {
+    const label = (item.factName || `#${item.factId}`).slice(0, 44);
+    const targetLang = item.lang === 'en' ? 'en' : lang;
+    return [
+      styledButton(
+        {
+          text: `⭐ ${label}`,
+          callback_data: `tp:${targetLang}:${item.factId}:bm:${safePage}`,
+        },
+        idx % 2 === 0 ? BUTTON_STYLE.PRIMARY : undefined
+      ),
+    ];
+  });
+
+  const navRow = [];
+  if (safePage > 0) {
+    navRow.push({
+      text: isEn ? '⬅️ Previous' : '⬅️ پێشوو',
+      callback_data: `bm:list:${lang}:${safePage - 1}`,
+    });
+  }
+  if (safePage < totalPages - 1) {
+    navRow.push({
+      text: isEn ? 'Next ➡️' : 'دواتر ➡️',
+      style: BUTTON_STYLE.SUCCESS,
+      callback_data: `bm:list:${lang}:${safePage + 1}`,
+    });
+  }
+  if (navRow.length > 0) buttons.push(navRow);
+
+  buttons.push(buildNavFooterRow(lang, `menu:${lang}`));
+
+  return sendOrEditMessage(botToken, chatId, lines.join('\n'), buttons, editTarget, {
     disable_web_page_preview: true,
   });
 }
@@ -1186,7 +1540,8 @@ async function handleQueryTextForChat(
   langHint,
   origin,
   env,
-  editTarget = null
+  editTarget = null,
+  cardOptions = {}
 ) {
   const effectiveLang = langHint === 'en' || langHint === 'ckb' ? langHint : detectQueryLanguage(queryText, 'auto');
   const searchResult = await searchEncyclopedia(queryText, {
@@ -1245,6 +1600,7 @@ async function handleQueryTextForChat(
   const second = items[1];
   const isClearWinner =
     !editTarget &&
+    !searchResult.fuzzySuggested &&
     (items.length === 1 ||
       top.score >= 380 ||
       (second && top.score >= second.score * 1.65));
@@ -1258,7 +1614,9 @@ async function handleQueryTextForChat(
       origin,
       items.slice(1),
       `sr:${sid}`,
-      null
+      null,
+      null,
+      cardOptions
     );
   }
 
@@ -1283,10 +1641,16 @@ async function handleQueryTextForChat(
     ]);
   });
 
+  const headerLine = searchResult.fuzzySuggested
+    ? isEn
+      ? `✨ <b>Closest Matches for "${escapeTelegramHtml(queryText)}"</b>\n<i>No exact spelling found — did you mean one of these?</i>`
+      : `✨ <b>نزیکترین ئەنجام بۆ «${escapeTelegramHtml(queryText)}»</b>\n<i>ڕێنووسی تەواو نەدۆزرایەوە، مەبەستت کام لەمانەیە؟</i>`
+    : isEn
+    ? `🔎 <b>Search Results for "${escapeTelegramHtml(queryText)}"</b> (${searchResult.totalMatches})`
+    : `🔎 <b>ئەنجامی گەڕان بۆ «${escapeTelegramHtml(queryText)}»</b> (${searchResult.totalMatches})`;
+
   const lines = [
-    isEn
-      ? `🔎 <b>Search Results for "${escapeTelegramHtml(queryText)}"</b> (${searchResult.totalMatches})`
-      : `🔎 <b>ئەنجامی گەڕان بۆ «${escapeTelegramHtml(queryText)}»</b> (${searchResult.totalMatches})`,
+    headerLine,
     '',
     richBlockquote(resultRows.join('\n')),
     '',
@@ -1512,6 +1876,10 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             let backTarget = `menu:${lang}`;
             if (parts[3] === 'c' && parts[4]) {
               backTarget = `cat:${lang}:${parts[4]}:${Number(parts[5]) || 0}`;
+            } else if (parts[3] === 'f' && parts[4] && parts[5]) {
+              backTarget = `ft:${lang}:${parts[4]}:${parts[5]}:${Number(parts[6]) || 0}`;
+            } else if (parts[3] === 'bm') {
+              backTarget = `bm:list:${lang}:${Number(parts[4]) || 0}`;
             } else if (parts[3] === 'cats') {
               backTarget = `cats:${lang}`;
             } else if (parts[3] === 'l') {
@@ -1521,7 +1889,10 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             }
             const fact = await getTopicById(id, { lang, env });
             if (fact) {
-              await sendTopicCardToChat(botToken, chatId, fact, lang, origin, [], backTarget, editTarget);
+              await sendTopicCardToChat(botToken, chatId, fact, lang, origin, [], backTarget, editTarget, null, {
+                store,
+                userId: callbackUserId,
+              });
             } else {
               callbackNotice = lang === 'en' ? 'Topic not found.' : 'ئەم بابەتە نەدۆزرایەوە.';
               callbackShowAlert = true;
@@ -1538,7 +1909,8 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
                 cachedSearch.lang,
                 origin,
                 env,
-                editTarget
+                editTarget,
+                { store, userId: callbackUserId }
               );
             } else {
               await sendLanguageMenu(botToken, chatId, fallbackLang, origin, editTarget, ownerAccess);
@@ -1553,12 +1925,76 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             const page = Number(parts[3]) || 0;
             await sendBotChatAction(botToken, chatId, 'typing');
             await sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origin, env, editTarget);
+          } else if (action === 'facets') {
+            const lang = parts[1] === 'en' ? 'en' : 'ckb';
+            const facetType = parts[2] === 'region' ? 'region' : 'era';
+            const page = Number(parts[3]) || 0;
+            await sendBotChatAction(botToken, chatId, 'typing');
+            await sendFacetsMenu(botToken, chatId, lang, facetType, page, origin, env, editTarget);
+          } else if (action === 'ft') {
+            const lang = parts[1] === 'en' ? 'en' : 'ckb';
+            const facetType = parts[2] === 'r' || parts[2] === 'region' ? 'region' : 'era';
+            const facetKey = parts[3] || '';
+            const page = Number(parts[4]) || 0;
+            await sendBotChatAction(botToken, chatId, 'typing');
+            await sendFacetTopicsPage(botToken, chatId, lang, facetType, facetKey, page, origin, env, editTarget);
+          } else if (action === 'bm') {
+            const sub = parts[1];
+            if (sub === 't') {
+              const lang = parts[2] === 'en' ? 'en' : 'ckb';
+              const id = Number(parts[3]);
+              const fact = await getTopicById(id, { lang, env });
+              if (fact && store?.toggleBookmark) {
+                const toggled = await store.toggleBookmark(callbackUserId, fact.id, fact.name, lang);
+                callbackNotice = toggled.saved
+                  ? lang === 'en'
+                    ? '⭐ Saved to your bookmarks'
+                    : '⭐ خرایە لیستی دڵخوازەکانەوە'
+                  : lang === 'en'
+                  ? '🗑 Removed from bookmarks'
+                  : '🗑 لە دڵخوازەکان لابرا';
+
+                // Update the bookmark button state in-place cleanly
+                const existingKb = cq.message?.reply_markup?.inline_keyboard;
+                if (Array.isArray(existingKb) && editTarget.messageId) {
+                  const updatedKb = existingKb.map((row) =>
+                    row.map((btn) =>
+                      String(btn?.callback_data || '').startsWith(`bm:t:${lang}:${fact.id}`)
+                        ? styledButton(
+                            {
+                              text: toggled.saved
+                                ? lang === 'en'
+                                  ? '✅ Saved'
+                                  : '✅ پاشەکەوتکراوە'
+                                : lang === 'en'
+                                ? '⭐ Save'
+                                : '⭐ پاشەکەوت',
+                              callback_data: btn.callback_data,
+                            },
+                            toggled.saved ? BUTTON_STYLE.SUCCESS : undefined
+                          )
+                        : btn
+                    )
+                  );
+                  await callTelegramApi(botToken, 'editMessageReplyMarkup', {
+                    chat_id: chatId,
+                    message_id: editTarget.messageId,
+                    reply_markup: { inline_keyboard: updatedKb },
+                  }).catch(() => {});
+                }
+              }
+            } else {
+              const lang = parts[2] === 'en' ? 'en' : 'ckb';
+              const page = Number(parts[3]) || 0;
+              await sendBotChatAction(botToken, chatId, 'typing');
+              await sendBookmarksMenu(botToken, chatId, callbackUserId, lang, page, store, editTarget);
+            }
           } else if (action === 'random') {
             const lang = parts[1] === 'en' ? 'en' : 'ckb';
             await sendBotChatAction(botToken, chatId, 'typing');
             const fact = await getRandomTopic({ lang, env });
             if (fact) {
-              callbackNotice = lang === 'en' ? `🎲 ${fact.name}` : `🎲 ${fact.name}`;
+              callbackNotice = `🎲 ${fact.name}`;
               await sendTopicCardToChat(
                 botToken,
                 chatId,
@@ -1568,7 +2004,8 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
                 [],
                 `menu:${lang}`,
                 editTarget,
-                FREE_EFFECT_IDS.FIRE
+                FREE_EFFECT_IDS.FIRE,
+                { store, userId: callbackUserId }
               );
             } else {
               callbackNotice = lang === 'en' ? 'No topics available.' : 'هیچ بابەتێک بەردەست نییە.';
@@ -1624,7 +2061,8 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
               [],
               `menu:${lang}`,
               null,
-              FREE_EFFECT_IDS.CONFETTI
+              FREE_EFFECT_IDS.CONFETTI,
+              { store, userId: message.from?.id }
             );
             return jsonResponse({ ok: true });
           }
@@ -1781,7 +2219,8 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             [],
             `menu:${savedLang}`,
             null,
-            FREE_EFFECT_IDS.FIRE
+            FREE_EFFECT_IDS.FIRE,
+            { store, userId: message.from?.id }
           );
         }
         return jsonResponse({ ok: true });
@@ -1793,6 +2232,15 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
           sendBotChatAction(botToken, chatId, 'typing'),
         ]);
         await sendCategoriesMenu(botToken, chatId, savedLang, origin, env);
+        return jsonResponse({ ok: true });
+      }
+
+      if (command === '/saved' || command === '/bookmarks') {
+        await Promise.allSettled([
+          sendMessageReaction(botToken, chatId, message.message_id, '⭐'),
+          sendBotChatAction(botToken, chatId, 'typing'),
+        ]);
+        await sendBookmarksMenu(botToken, chatId, message.from?.id, savedLang, 0, store);
         return jsonResponse({ ok: true });
       }
 
@@ -1821,11 +2269,27 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
         return jsonResponse({ ok: true });
       }
 
+      // In groups/supergroups, only search when replying to the bot or mentioning @botusername
+      const isGroupChat = message.chat.type === 'group' || message.chat.type === 'supergroup';
+      if (isGroupChat) {
+        const replyFromBot = Boolean(message.reply_to_message?.from?.is_bot);
+        const mentionMatch = text.match(/@[a-z0-9_]+bot\b/i);
+        if (!replyFromBot && !mentionMatch) {
+          return jsonResponse({ ok: true });
+        }
+      }
+
+      const cleanedQueryText = isGroupChat ? text.replace(/@[a-z0-9_]+bot\b/gi, '').trim() : text;
+      if (!cleanedQueryText) return jsonResponse({ ok: true });
+
       await Promise.allSettled([
         sendMessageReaction(botToken, chatId, message.message_id, '🔥'),
         sendBotChatAction(botToken, chatId, 'typing'),
       ]);
-      await handleQueryTextForChat(botToken, chatId, text, 'auto', origin, env);
+      await handleQueryTextForChat(botToken, chatId, cleanedQueryText, 'auto', origin, env, null, {
+        store,
+        userId: message.from?.id,
+      });
       return jsonResponse({ ok: true });
     }
 
@@ -1888,18 +2352,35 @@ export async function handleTelegramSetupRequest(request, env = {}) {
     allowed_updates: ['message', 'callback_query', 'inline_query'],
   });
 
+  const publicCommands = [
+    { command: 'start', description: 'دەستپێک و زمان / Start & Language' },
+    { command: 'list', description: 'لیستی بابەتەکان و سەردەمەکان / Topics & Eras' },
+    { command: 'random', description: 'بابەتێکی مێژوویی هەڕەمەکی / Random topic' },
+    { command: 'latest', description: 'نوێترین بابەتەکان / Latest topics' },
+    { command: 'saved', description: 'دڵخوازەکان / Saved bookmarks' },
+    { command: 'language', description: 'گۆڕینی زمانی بۆت / Change bot language' },
+    { command: 'help', description: 'ڕێنمایی بەکارهێنانی بۆت / Bot usage help' },
+  ];
+
   const setCommandsRes = await callTelegramApi(botToken, 'setMyCommands', {
-    commands: [
-      { command: 'start', description: 'دەستپێک و زمان / Start & Language' },
-      { command: 'help', description: 'ڕێنمایی بەکارهێنانی بۆت / Bot usage help' },
-      { command: 'list', description: 'لیستی بابەتەکان بەپێی پۆلێن / Topics by category' },
-      { command: 'random', description: 'بابەتێکی مێژوویی هەڕەمەکی / Random topic' },
-      { command: 'latest', description: 'نوێترین بابەتەکان / Latest topics' },
-      { command: 'language', description: 'گۆڕینی زمانی بۆت / Change bot language' },
-      { command: 'lang', description: 'هەڵبژاردنی زمان / Choose language' },
-      { command: 'stats', description: 'ئاماری بەکارهێنەر و گفتوگۆکان / Statistics' },
-    ],
+    commands: publicCommands,
   });
+
+  // Expose admin/owner commands only inside owner's private chat scope
+  const ownerIds = getConfiguredOwnerIds(env);
+  for (const ownerId of ownerIds) {
+    const numOwner = Number(ownerId);
+    if (!Number.isFinite(numOwner)) continue;
+    await callTelegramApi(botToken, 'setMyCommands', {
+      scope: { type: 'chat', chat_id: numOwner },
+      commands: [
+        ...publicCommands,
+        { command: 'stats', description: 'ئاماری وردی بۆت / Owner Analytics' },
+        { command: 'setcode', description: 'گۆڕینی کۆدی ناردن / Set broadcast code' },
+        { command: 'resetcode', description: 'سڕینەوەی کۆد / Clear broadcast code' },
+      ],
+    }).catch(() => {});
+  }
 
   let menuButtonConfigured = false;
   if (/^https:\/\//i.test(origin)) {
@@ -2639,6 +3120,13 @@ export async function handleTelegramBroadcastTopicRequest(request, env = {}) {
             }
           } else {
             failed += 1;
+            const errDesc = String(res?.description || '');
+            const isBlockedOrGone =
+              res?.error_code === 403 ||
+              /bot was blocked|user is deactivated|chat not found|kicked|forbidden/i.test(errDesc);
+            if (isBlockedOrGone && store?.markChatBlocked) {
+              await store.markChatBlocked(recipient.chatId).catch(() => {});
+            }
           }
         })
       );
