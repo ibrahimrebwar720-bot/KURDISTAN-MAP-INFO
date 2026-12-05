@@ -304,6 +304,41 @@ function stripEffectId(payload) {
   return rest;
 }
 
+const FREE_EFFECT_IDS = {
+  CONFETTI: '5159385139981059251',
+  FIRE: '5104841245755180586',
+};
+
+async function sendBotChatAction(botToken, chatId, action = 'typing') {
+  if (!botToken || chatId == null) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/sendChatAction`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, action }),
+    });
+  } catch {
+    // ignore non-critical chat action errors
+  }
+}
+
+async function sendMessageReaction(botToken, chatId, messageId, emoji = '⚡') {
+  if (!botToken || chatId == null || !messageId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/setMessageReaction`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        message_id: messageId,
+        reaction: [{ type: 'emoji', emoji }],
+      }),
+    });
+  } catch {
+    // ignore non-critical reaction errors
+  }
+}
+
 async function callTelegramApi(botToken, method, payload) {
   const send = async (bodyPayload) => {
     const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
@@ -510,7 +545,8 @@ async function sendTopicCardToChat(
   origin,
   extraMatches = [],
   backTarget = null,
-  editTarget = null
+  editTarget = null,
+  effectId = null
 ) {
   const hasValidImageUrl = typeof fact.imageUrl === 'string' && /^https?:\/\//i.test(fact.imageUrl);
   const willUseEditText = Boolean(editTarget && editTarget.isTextMessage && editTarget.messageId);
@@ -545,13 +581,18 @@ async function sendTopicCardToChat(
     return sendOrEditMessage(botToken, chatId, messageWithPreview, inlineKeyboard, editTarget, extraOptions);
   }
 
+  const isPrivateChat = Number(chatId) > 0;
+  const effectOptions = effectId && isPrivateChat ? { message_effect_id: effectId } : {};
+
   if (hasValidImageUrl) {
+    await sendBotChatAction(botToken, chatId, 'upload_photo');
     const photoResult = await callTelegramApi(botToken, 'sendPhoto', {
       chat_id: chatId,
       photo: fact.imageUrl,
       caption: text,
       parse_mode: 'HTML',
       reply_markup: { inline_keyboard: inlineKeyboard },
+      ...effectOptions,
     });
     if (photoResult?.ok) {
       return photoResult;
@@ -560,6 +601,7 @@ async function sendTopicCardToChat(
 
   return sendOrEditMessage(botToken, chatId, text, inlineKeyboard, null, {
     disable_web_page_preview: false,
+    ...effectOptions,
   });
 }
 
@@ -567,6 +609,7 @@ async function sendBilingualHome(botToken, chatId, origin, editTarget = null) {
   const text = [
     '🗺 <b>Kurdistan Historical Map Bot</b>',
     '<i>بۆتی نەخشەی مێژوویی کوردستان</i>',
+    '✦ ━━━━━━━━━━━━━━ ✦',
     '',
     richBlockquote(
       '<b>🇬🇧 English</b>\nWelcome! Explore Kurdish principalities, ancient civilizations, historical leaders, castles, and battles.'
@@ -606,8 +649,10 @@ async function sendBilingualHome(botToken, chatId, origin, editTarget = null) {
     ],
   ];
 
+  const isFreshPrivateStart = !editTarget && Number(chatId) > 0;
   return sendOrEditMessage(botToken, chatId, text, inlineKeyboard, editTarget, {
     disable_web_page_preview: true,
+    ...(isFreshPrivateStart ? { message_effect_id: FREE_EFFECT_IDS.CONFETTI } : {}),
   });
 }
 
@@ -617,6 +662,7 @@ async function sendLanguageMenu(botToken, chatId, lang, origin, editTarget = nul
     ? [
         '🗺 <b>Kurdistan Historical Map Bot</b>',
         '<i>Interactive Historical Encyclopedia</i>',
+        '✦ ━━━━━━━━━━━━━━ ✦',
         '',
         richBlockquote(
           '🔎 <b>Quick Search</b>\nType any name, principality, ancient site, city, or battle:\n<code>Baban</code> · <code>Ardalan</code> · <code>Shanidar</code> · <code>Saladin</code>'
@@ -627,6 +673,7 @@ async function sendLanguageMenu(botToken, chatId, lang, origin, editTarget = nul
     : [
         '🗺 <b>بۆتی نەخشەی مێژوویی کوردستان</b>',
         '<i>ئێنسایکلۆپیدیای کارلێکەری مێژوویی</i>',
+        '✦ ━━━━━━━━━━━━━━ ✦',
         '',
         richBlockquote(
           '🔎 <b>گەڕانی خێرا</b>\nناوی هەر میرنشین، کەسایەتی، شوێنەوار، شار یان ڕووداوێک بنووسە:\n<code>بابان</code> · <code>ئەردەڵان</code> · <code>شانەدەر</code> · <code>قازی محەمەد</code>'
@@ -1533,22 +1580,38 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             }
           } else if (action === 'cats') {
             const lang = parts[1] === 'en' ? 'en' : 'ckb';
+            await sendBotChatAction(botToken, chatId, 'typing');
             await sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarget);
           } else if (action === 'cat') {
             const lang = parts[1] === 'en' ? 'en' : 'ckb';
             const catId = parts[2] || 'all';
             const page = Number(parts[3]) || 0;
+            await sendBotChatAction(botToken, chatId, 'typing');
             await sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origin, env, editTarget);
           } else if (action === 'random') {
             const lang = parts[1] === 'en' ? 'en' : 'ckb';
+            await sendBotChatAction(botToken, chatId, 'typing');
             const fact = await getRandomTopic({ lang, env });
             if (fact) {
-              await sendTopicCardToChat(botToken, chatId, fact, lang, origin, [], `menu:${lang}`, editTarget);
+              callbackNotice = lang === 'en' ? `🎲 ${fact.name}` : `🎲 ${fact.name}`;
+              await sendTopicCardToChat(
+                botToken,
+                chatId,
+                fact,
+                lang,
+                origin,
+                [],
+                `menu:${lang}`,
+                editTarget,
+                FREE_EFFECT_IDS.FIRE
+              );
             } else {
               callbackNotice = lang === 'en' ? 'No topics available.' : 'هیچ بابەتێک بەردەست نییە.';
             }
           } else if (action === 'latest') {
             const lang = parts[1] === 'en' ? 'en' : 'ckb';
+            await sendBotChatAction(botToken, chatId, 'typing');
+            callbackNotice = lang === 'en' ? '🆕 Latest topics' : '🆕 نوێترین بابەتەکان';
             await handleLatestForChat(botToken, chatId, lang, origin, env, editTarget);
           }
         }
@@ -1576,6 +1639,10 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
       if (!text) return jsonResponse({ ok: true });
 
       if (command === '/start') {
+        await Promise.allSettled([
+          sendMessageReaction(botToken, chatId, message.message_id, '🎉'),
+          sendBotChatAction(botToken, chatId, 'typing'),
+        ]);
         const arg = text.replace(/^\/start(?:@\w+)?/i, '').trim();
         const topicStartMatch = arg.match(/^topic_(ckb|en)_(\d+)$/i) || arg.match(/^topic_(\d+)$/i);
         if (topicStartMatch) {
@@ -1583,7 +1650,17 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
           const id = Number(topicStartMatch.length === 3 ? topicStartMatch[2] : topicStartMatch[1]);
           const fact = await getTopicById(id, { lang, env });
           if (fact) {
-            await sendTopicCardToChat(botToken, chatId, fact, lang, origin, [], `menu:${lang}`, null);
+            await sendTopicCardToChat(
+              botToken,
+              chatId,
+              fact,
+              lang,
+              origin,
+              [],
+              `menu:${lang}`,
+              null,
+              FREE_EFFECT_IDS.CONFETTI
+            );
             return jsonResponse({ ok: true });
           }
         }
@@ -1598,11 +1675,16 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
       }
 
       if (command === '/help') {
+        await Promise.allSettled([
+          sendMessageReaction(botToken, chatId, message.message_id, '👍'),
+          sendBotChatAction(botToken, chatId, 'typing'),
+        ]);
         await sendRichHelpMenu(botToken, chatId, savedLang, null, 'home', false, ownerAccess);
         return jsonResponse({ ok: true });
       }
 
       if (command === '/language' || command === '/lang') {
+        await sendMessageReaction(botToken, chatId, message.message_id, '👍');
         await sendLanguageSelector(botToken, chatId, null, savedLang, 'menu');
         return jsonResponse({ ok: true });
       }
@@ -1719,25 +1801,51 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
       }
 
       if (command === '/random') {
+        await Promise.allSettled([
+          sendMessageReaction(botToken, chatId, message.message_id, '⚡'),
+          sendBotChatAction(botToken, chatId, 'typing'),
+        ]);
         const fact = await getRandomTopic({ lang: savedLang, env });
         if (fact) {
-          await sendTopicCardToChat(botToken, chatId, fact, savedLang, origin, [], `menu:${savedLang}`, null);
+          await sendTopicCardToChat(
+            botToken,
+            chatId,
+            fact,
+            savedLang,
+            origin,
+            [],
+            `menu:${savedLang}`,
+            null,
+            FREE_EFFECT_IDS.FIRE
+          );
         }
         return jsonResponse({ ok: true });
       }
 
       if (command === '/list' || command === '/topics' || command === '/categories') {
+        await Promise.allSettled([
+          sendMessageReaction(botToken, chatId, message.message_id, '🔥'),
+          sendBotChatAction(botToken, chatId, 'typing'),
+        ]);
         await sendCategoriesMenu(botToken, chatId, savedLang, origin, env);
         return jsonResponse({ ok: true });
       }
 
       if (command === '/latest') {
+        await Promise.allSettled([
+          sendMessageReaction(botToken, chatId, message.message_id, '🔥'),
+          sendBotChatAction(botToken, chatId, 'typing'),
+        ]);
         await handleLatestForChat(botToken, chatId, savedLang, origin, env);
         return jsonResponse({ ok: true });
       }
 
       // Allow plain text phrases like "لیستی بابەتەکان" or "پۆلێنەکان" to open the Categories menu
       if (text === 'لیستی بابەتەکان' || text === 'پۆلێنەکان' || text.toLowerCase() === 'topics list') {
+        await Promise.allSettled([
+          sendMessageReaction(botToken, chatId, message.message_id, '🔥'),
+          sendBotChatAction(botToken, chatId, 'typing'),
+        ]);
         await sendCategoriesMenu(botToken, chatId, text.toLowerCase() === 'topics list' ? 'en' : savedLang, origin, env);
         return jsonResponse({ ok: true });
       }
@@ -1748,6 +1856,10 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
         return jsonResponse({ ok: true });
       }
 
+      await Promise.allSettled([
+        sendMessageReaction(botToken, chatId, message.message_id, '🔥'),
+        sendBotChatAction(botToken, chatId, 'typing'),
+      ]);
       await handleQueryTextForChat(botToken, chatId, text, 'auto', origin, env);
       return jsonResponse({ ok: true });
     }
@@ -1824,6 +1936,18 @@ export async function handleTelegramSetupRequest(request, env = {}) {
     ],
   });
 
+  let menuButtonConfigured = false;
+  if (/^https:\/\//i.test(origin)) {
+    const menuRes = await callTelegramApi(botToken, 'setChatMenuButton', {
+      menu_button: {
+        type: 'web_app',
+        text: '🗺 نەخشە / Map',
+        web_app: { url: `${origin}/?telegram=1` },
+      },
+    }).catch(() => null);
+    menuButtonConfigured = Boolean(menuRes?.ok);
+  }
+
   if (!setWebhookRes?.ok) {
     return jsonResponse(
       {
@@ -1839,6 +1963,7 @@ export async function handleTelegramSetupRequest(request, env = {}) {
     ok: true,
     webhookUrl,
     commandsConfigured: Boolean(setCommandsRes?.ok),
+    menuButtonConfigured,
   });
 }
 
