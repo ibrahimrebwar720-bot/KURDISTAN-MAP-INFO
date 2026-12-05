@@ -228,24 +228,71 @@ const BUTTON_STYLE = {
 
 const CATEGORY_STYLE_MAP = {
   all: BUTTON_STYLE.PRIMARY,
-  principality: BUTTON_STYLE.SUCCESS,
-  civilization: BUTTON_STYLE.PRIMARY,
-  leader: BUTTON_STYLE.SUCCESS,
-  scholar: BUTTON_STYLE.PRIMARY,
-  official: BUTTON_STYLE.SUCCESS,
-  other_figure: BUTTON_STYLE.PRIMARY,
-  castle: BUTTON_STYLE.DANGER,
-  battle: BUTTON_STYLE.DANGER,
+  principality: BUTTON_STYLE.PRIMARY,
+  civilization: BUTTON_STYLE.SUCCESS,
+  leader: BUTTON_STYLE.PRIMARY,
+  scholar: BUTTON_STYLE.SUCCESS,
+  official: BUTTON_STYLE.PRIMARY,
+  other_figure: undefined,
+  castle: BUTTON_STYLE.PRIMARY,
+  battle: undefined,
   monument: BUTTON_STYLE.SUCCESS,
 };
+
+const CATEGORY_ICON_MAP = {
+  principality: '👑',
+  empire: '👑',
+  civilization: '🏺',
+  leader: '⚔️',
+  scholar: '📜',
+  official: '🏛',
+  castle: '🏰',
+  battle: '🛡',
+  monument: '🗿',
+  other_figure: '✨',
+};
+
+function getTopicButtonIcon(categoryOrTag) {
+  const normalized = String(categoryOrTag || '').trim().toLowerCase();
+  if (Object.hasOwn(CATEGORY_ICON_MAP, normalized)) {
+    return CATEGORY_ICON_MAP[normalized];
+  }
+  if (normalized.includes('میرنشین') || normalized.includes('ئیمپراتۆری')) return '👑';
+  if (normalized.includes('شارستانی')) return '🏺';
+  if (normalized.includes('سەرکردە') || normalized.includes('ڕابەر')) return '⚔️';
+  if (normalized.includes('زانا') || normalized.includes('شاعیر')) return '📜';
+  if (normalized.includes('قەڵا')) return '🏰';
+  if (normalized.includes('جەنگ') || normalized.includes('شەڕ')) return '🛡';
+  if (normalized.includes('شوێنەوار')) return '🗿';
+  return '📌';
+}
 
 function getCategoryButtonStyle(categoryKey, index = 0) {
   const normalized = String(categoryKey || '').trim().toLowerCase();
   if (Object.hasOwn(CATEGORY_STYLE_MAP, normalized)) {
     return CATEGORY_STYLE_MAP[normalized];
   }
-  const cycle = [BUTTON_STYLE.PRIMARY, BUTTON_STYLE.SUCCESS, BUTTON_STYLE.DANGER];
+  // Alternate calmly between Royal Blue, Emerald, and Frosted Glass (no harsh red in browse lists)
+  const cycle = [BUTTON_STYLE.PRIMARY, BUTTON_STYLE.SUCCESS, undefined];
   return cycle[Math.abs(Number(index) || 0) % cycle.length];
+}
+
+function styledButton(base, style) {
+  return style ? { ...base, style } : base;
+}
+
+function buildNavFooterRow(lang, backCallback) {
+  const isEn = lang === 'en';
+  return [
+    {
+      text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
+      callback_data: backCallback,
+    },
+    {
+      text: isEn ? '🏠 Home' : '🏠 سەرەتا',
+      callback_data: 'home',
+    },
+  ];
 }
 
 function getConfiguredOwnerIds(env = {}) {
@@ -470,16 +517,19 @@ function buildTopicCaptionAndKeyboard(fact, lang, origin, extraMatches = [], bac
   if (alternatives.length > 0) {
     const altSuffix = resolvedBack.startsWith('sr:') ? `:${resolvedBack}` : '';
     alternatives.forEach((alt, idx) => {
-      const label = alt.name.length > 40 ? `${alt.name.slice(0, 38)}…` : alt.name;
+      const icon = getTopicButtonIcon(alt.category || alt.tag);
+      const label = alt.name.length > 38 ? `${alt.name.slice(0, 36)}…` : alt.name;
       inlineKeyboard.push([
-        {
-          text: `🔎 ${label}`,
-          style: getCategoryButtonStyle(alt.category || alt.tag, idx),
-          callback_data: fitCallbackData(
-            `tp:${lang}:${alt.id}${altSuffix}`,
-            `tp:${lang}:${alt.id}`
-          ),
-        },
+        styledButton(
+          {
+            text: `${icon} ${label}`,
+            callback_data: fitCallbackData(
+              `tp:${lang}:${alt.id}${altSuffix}`,
+              `tp:${lang}:${alt.id}`
+            ),
+          },
+          idx % 2 === 0 ? BUTTON_STYLE.PRIMARY : undefined
+        ),
       ]);
     });
   }
@@ -497,18 +547,7 @@ function buildTopicCaptionAndKeyboard(fact, lang, origin, extraMatches = [], bac
     },
   ]);
 
-  inlineKeyboard.push([
-    {
-      text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-      style: BUTTON_STYLE.DANGER,
-      callback_data: resolvedBack,
-    },
-    {
-      text: isEn ? '🏠 Home / Language' : '🏠 سەرەتا / زمان',
-      style: BUTTON_STYLE.PRIMARY,
-      callback_data: 'home',
-    },
-  ]);
+  inlineKeyboard.push(buildNavFooterRow(lang, resolvedBack));
 
   return { text, directUrl, inlineKeyboard };
 }
@@ -638,12 +677,10 @@ async function sendBilingualHome(botToken, chatId, origin, editTarget = null) {
     [
       {
         text: '📖 ڕێنمایی / Help',
-        style: BUTTON_STYLE.PRIMARY,
         callback_data: 'help:ckb:home:h',
       },
       {
         text: '🌐 وێبسایت / Website',
-        style: BUTTON_STYLE.SUCCESS,
         url: origin,
       },
     ],
@@ -705,12 +742,10 @@ async function sendLanguageMenu(botToken, chatId, lang, origin, editTarget = nul
     [
       {
         text: isEn ? '📖 Help' : '📖 ڕێنمایی',
-        style: BUTTON_STYLE.PRIMARY,
         callback_data: `help:${lang}:home`,
       },
       {
         text: isEn ? '🌍 Language' : '🌍 زمان',
-        style: BUTTON_STYLE.SUCCESS,
         callback_data: `langs:${lang}`,
       },
     ],
@@ -726,7 +761,6 @@ async function sendLanguageMenu(botToken, chatId, lang, origin, editTarget = nul
   if (isOwner) {
     bottomActionRow.push({
       text: isEn ? '📊 Stats' : '📊 ئامار',
-      style: BUTTON_STYLE.PRIMARY,
       callback_data: `stats:${lang}`,
     });
   }
@@ -735,7 +769,7 @@ async function sendLanguageMenu(botToken, chatId, lang, origin, editTarget = nul
   if (Number(chatId) > 0 && /^https:\/\//i.test(origin)) {
     inlineKeyboard.push([
       {
-        text: isEn ? '📲 Open Telegram Web App' : '📲 کردنەوەی وێب ئەپی تێلیگرام',
+        text: isEn ? '🗺 Open Interactive Map' : '🗺 کردنەوەی نەخشەی کارلێکەر',
         style: BUTTON_STYLE.PRIMARY,
         web_app: { url: `${origin}/?telegram=1${isEn ? '&lang=en' : ''}` },
       },
@@ -744,8 +778,7 @@ async function sendLanguageMenu(botToken, chatId, lang, origin, editTarget = nul
 
   inlineKeyboard.push([
     {
-      text: isEn ? '🔙 Back (Change Language)' : '🔙 گەڕانەوە (گۆڕینی زمان)',
-      style: BUTTON_STYLE.DANGER,
+      text: isEn ? '🔙 Switch Language' : '🔙 گۆڕینی زمان',
       callback_data: 'home',
     },
   ]);
@@ -800,12 +833,10 @@ async function sendRichHelpMenu(
       [
         {
           text: sections.commands.title,
-          style: BUTTON_STYLE.PRIMARY,
           callback_data: `help:${lang}:commands${homeSuffix}`,
         },
         {
           text: isEn ? '🌍 Language' : '🌍 زمان',
-          style: BUTTON_STYLE.SUCCESS,
           callback_data: `langs:${lang}:help`,
         },
       ]
@@ -814,7 +845,6 @@ async function sendRichHelpMenu(
       buttons.push([
         {
           text: isEn ? '📊 Stats' : '📊 ئامار',
-          style: BUTTON_STYLE.PRIMARY,
           callback_data: `stats:${lang}:help`,
         },
       ]);
@@ -823,14 +853,13 @@ async function sendRichHelpMenu(
     const cmdRow = [
       {
         text: isEn ? '🌍 Language' : '🌍 زمان',
-        style: BUTTON_STYLE.SUCCESS,
+        style: BUTTON_STYLE.PRIMARY,
         callback_data: `langs:${lang}:help`,
       },
     ];
     if (isOwner) {
       cmdRow.push({
         text: isEn ? '📊 Stats' : '📊 ئامار',
-        style: BUTTON_STYLE.PRIMARY,
         callback_data: `stats:${lang}:help`,
       });
     }
@@ -844,18 +873,7 @@ async function sendRichHelpMenu(
         : `menu:${lang}`
       : `help:${lang}:home${homeSuffix}`;
 
-  buttons.push([
-    {
-      text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-      style: BUTTON_STYLE.DANGER,
-      callback_data: backTarget,
-    },
-    {
-      text: isEn ? '🏠 Home' : '🏠 سەرەتا',
-      style: BUTTON_STYLE.PRIMARY,
-      callback_data: 'home',
-    },
-  ]);
+  buttons.push(buildNavFooterRow(lang, backTarget));
 
   const text =
     safeSection === 'home'
@@ -900,29 +918,22 @@ async function sendLanguageSelector(botToken, chatId, editTarget = null, current
   const backTarget = originScreen === 'help' ? `help:${currentLang}:home` : `menu:${currentLang}`;
   const buttons = [
     [
-      {
-        text: `${currentLang === 'ckb' ? '✅ ' : ''}☀️ کوردی (سۆرانی)`,
-        style: BUTTON_STYLE.SUCCESS,
-        callback_data: 'setlang:ckb',
-      },
-      {
-        text: `${currentLang === 'en' ? '✅ ' : ''}🇬🇧 English`,
-        style: BUTTON_STYLE.PRIMARY,
-        callback_data: 'setlang:en',
-      },
+      styledButton(
+        {
+          text: `${currentLang === 'ckb' ? '✅ ' : ''}☀️ کوردی (سۆرانی)`,
+          callback_data: 'setlang:ckb',
+        },
+        currentLang === 'ckb' ? BUTTON_STYLE.SUCCESS : BUTTON_STYLE.PRIMARY
+      ),
+      styledButton(
+        {
+          text: `${currentLang === 'en' ? '✅ ' : ''}🇬🇧 English`,
+          callback_data: 'setlang:en',
+        },
+        currentLang === 'en' ? BUTTON_STYLE.SUCCESS : BUTTON_STYLE.PRIMARY
+      ),
     ],
-    [
-      {
-        text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-        style: BUTTON_STYLE.DANGER,
-        callback_data: backTarget,
-      },
-      {
-        text: isEn ? '🏠 Home' : '🏠 سەرەتا',
-        style: BUTTON_STYLE.PRIMARY,
-        callback_data: 'home',
-      },
-    ],
+    buildNavFooterRow(currentLang, backTarget),
   ];
   return sendOrEditMessage(botToken, chatId, text, buttons, editTarget, {
     disable_web_page_preview: true,
@@ -943,20 +954,7 @@ async function sendOwnerOnlyDeniedMessage(botToken, chatId, lang, editTarget = n
         richBlockquote('بەشی ئامار و فەرمانی <code>/stats</code> تەنها لەلایەن خاوەنی بۆتەوە بەکاردەهێنرێت.'),
       ].join('\n');
 
-  const buttons = [
-    [
-      {
-        text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-        style: BUTTON_STYLE.DANGER,
-        callback_data: `menu:${lang}`,
-      },
-      {
-        text: isEn ? '🏠 Home' : '🏠 سەرەتا',
-        style: BUTTON_STYLE.PRIMARY,
-        callback_data: 'home',
-      },
-    ],
-  ];
+  const buttons = [buildNavFooterRow(lang, `menu:${lang}`)];
 
   return sendOrEditMessage(botToken, chatId, text, buttons, editTarget, {
     disable_web_page_preview: true,
@@ -969,23 +967,12 @@ async function sendStatsMessage(botToken, chatId, lang, store, editTarget = null
   const navKeyboard = [
     [
       {
-        text: isEn ? '🔄 Refresh' : '🔄 نوێکردنەوە',
-        style: BUTTON_STYLE.SUCCESS,
+        text: isEn ? '🔄 Refresh Stats' : '🔄 نوێکردنەوەی ئامار',
+        style: BUTTON_STYLE.PRIMARY,
         callback_data: `stats:${lang}:${originScreen}`,
       },
     ],
-    [
-      {
-        text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-        style: BUTTON_STYLE.DANGER,
-        callback_data: backTarget,
-      },
-      {
-        text: isEn ? '🏠 Home' : '🏠 سەرەتا',
-        style: BUTTON_STYLE.PRIMARY,
-        callback_data: 'home',
-      },
-    ],
+    buildNavFooterRow(lang, backTarget),
   ];
 
   if (!store?.getStats) {
@@ -1075,30 +1062,42 @@ async function sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarge
         ),
       ].join('\n');
 
-  const buttons = categories.map((cat, idx) => {
-    const safeCatId = String(cat.id || 'all').slice(0, 32);
-    const label = `${cat.icon || '📁'} ${cat.name} (${cat.count})`;
-    return [
-      {
-        text: label.length > 56 ? `${label.slice(0, 54)}…` : label,
-        style: getCategoryButtonStyle(cat.id, idx),
-        callback_data: fitCallbackData(`cat:${lang}:${safeCatId}:0`, `cat:${lang}:all:0`),
-      },
-    ];
-  });
+  const featuredAll = categories.find((c) => c.id === 'all');
+  const otherCats = categories.filter((c) => c.id !== 'all');
+  const buttons = [];
 
-  buttons.push([
-    {
-      text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-      style: BUTTON_STYLE.DANGER,
-      callback_data: `menu:${lang}`,
-    },
-    {
-      text: isEn ? '🏠 Home' : '🏠 سەرەتا',
-      style: BUTTON_STYLE.PRIMARY,
-      callback_data: 'home',
-    },
-  ]);
+  if (featuredAll) {
+    const allLabel = `${featuredAll.icon || '🌟'} ${featuredAll.name} (${featuredAll.count})`;
+    buttons.push([
+      {
+        text: allLabel.length > 56 ? `${allLabel.slice(0, 54)}…` : allLabel,
+        style: BUTTON_STYLE.PRIMARY,
+        callback_data: `cat:${lang}:all:0`,
+      },
+    ]);
+  }
+
+  for (let i = 0; i < otherCats.length; i += 2) {
+    const pair = otherCats.slice(i, i + 2);
+    buttons.push(
+      pair.map((cat, offset) => {
+        const safeCatId = String(cat.id || 'all').slice(0, 32);
+        const maxNameLen = pair.length === 2 ? 20 : 48;
+        const cleanName =
+          cat.name.length > maxNameLen ? `${cat.name.slice(0, maxNameLen - 1)}…` : cat.name;
+        const label = `${cat.icon || '📁'} ${cleanName} (${cat.count})`;
+        return styledButton(
+          {
+            text: label,
+            callback_data: fitCallbackData(`cat:${lang}:${safeCatId}:0`, `cat:${lang}:all:0`),
+          },
+          getCategoryButtonStyle(cat.id, i + offset)
+        );
+      })
+    );
+  }
+
+  buttons.push(buildNavFooterRow(lang, `menu:${lang}`));
 
   return sendOrEditMessage(botToken, chatId, text, buttons, editTarget, {
     disable_web_page_preview: true,
@@ -1123,6 +1122,7 @@ async function sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origi
 
   const lines = [
     `${category.icon || '📂'} <b>${escapeTelegramHtml(category.name)}</b>`,
+    '✦ ━━━━━━━━━━━━━━ ✦',
     '',
     richBlockquote(
       isEn
@@ -1137,17 +1137,20 @@ async function sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origi
 
   const buttons = items.map((item, idx) => {
     const yearHint = item.year || item.century ? ` (${item.year || item.century})` : '';
-    const fullLabel = `📌 ${item.name}${yearHint}`;
-    const btnText = fullLabel.length > 52 ? `${item.name.slice(0, 48)}…` : fullLabel;
+    const icon = getTopicButtonIcon(item.category || item.tag || category.id);
+    const fullLabel = `${icon} ${item.name}${yearHint}`;
+    const btnText = fullLabel.length > 52 ? `${icon} ${item.name.slice(0, 46)}…` : fullLabel;
     return [
-      {
-        text: btnText.startsWith('📌') ? btnText : `📌 ${btnText}`,
-        style: getCategoryButtonStyle(item.category || item.tag || category.id, idx),
-        callback_data: fitCallbackData(
-          `tp:${lang}:${item.id}:c:${safeCatId}:${currentPage}`,
-          `tp:${lang}:${item.id}:cats`
-        ),
-      },
+      styledButton(
+        {
+          text: btnText,
+          callback_data: fitCallbackData(
+            `tp:${lang}:${item.id}:c:${safeCatId}:${currentPage}`,
+            `tp:${lang}:${item.id}:cats`
+          ),
+        },
+        idx % 2 === 0 ? BUTTON_STYLE.PRIMARY : undefined
+      ),
     ];
   });
 
@@ -1155,7 +1158,6 @@ async function sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origi
   if (currentPage > 0) {
     navRow.push({
       text: isEn ? '⬅️ Previous' : '⬅️ پێشوو',
-      style: BUTTON_STYLE.PRIMARY,
       callback_data: fitCallbackData(`cat:${lang}:${safeCatId}:${currentPage - 1}`, `cats:${lang}`),
     });
   }
@@ -1170,18 +1172,7 @@ async function sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origi
     buttons.push(navRow);
   }
 
-  buttons.push([
-    {
-      text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-      style: BUTTON_STYLE.DANGER,
-      callback_data: `cats:${lang}`,
-    },
-    {
-      text: isEn ? '🏠 Home' : '🏠 سەرەتا',
-      style: BUTTON_STYLE.PRIMARY,
-      callback_data: 'home',
-    },
-  ]);
+  buttons.push(buildNavFooterRow(lang, `cats:${lang}`));
 
   return sendOrEditMessage(botToken, chatId, lines.join('\n'), buttons, editTarget, {
     disable_web_page_preview: true,
@@ -1242,18 +1233,7 @@ async function handleQueryTextForChat(
             callback_data: `random:${activeLang}`,
           },
         ],
-        [
-          {
-            text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-            style: BUTTON_STYLE.DANGER,
-            callback_data: `menu:${activeLang}`,
-          },
-          {
-            text: isEn ? '🏠 Home' : '🏠 سەرەتا',
-            style: BUTTON_STYLE.PRIMARY,
-            callback_data: 'home',
-          },
-        ],
+        buildNavFooterRow(activeLang, `menu:${activeLang}`),
       ],
       editTarget,
       { disable_web_page_preview: true }
@@ -1288,15 +1268,18 @@ async function handleQueryTextForChat(
     const yearTag = item.year || item.century ? ` <i>(${escapeTelegramHtml(item.year || item.century)})</i>` : '';
     resultRows.push(`${idx + 1}. <b>${escapeTelegramHtml(item.name)}</b>${yearTag}`);
     const label = item.name.length > 42 ? `${item.name.slice(0, 40)}…` : item.name;
+    const icon = getTopicButtonIcon(item.category || item.tag);
     buttons.push([
-      {
-        text: `📌 ${label}`,
-        style: getCategoryButtonStyle(item.category || item.tag, idx),
-        callback_data: fitCallbackData(
-          `tp:${activeLang}:${item.id}:sr:${sid}`,
-          `tp:${activeLang}:${item.id}`
-        ),
-      },
+      styledButton(
+        {
+          text: `${icon} ${label}`,
+          callback_data: fitCallbackData(
+            `tp:${activeLang}:${item.id}:sr:${sid}`,
+            `tp:${activeLang}:${item.id}`
+          ),
+        },
+        idx % 2 === 0 ? BUTTON_STYLE.PRIMARY : undefined
+      ),
     ]);
   });
 
@@ -1310,18 +1293,7 @@ async function handleQueryTextForChat(
     isEn ? '👇 <i>Choose a topic below to open its full card:</i>' : '👇 <i>یەکێک لە خوارەوە هەڵبژێرە بۆ بینینی کارتی بابەتەکە:</i>',
   ];
 
-  buttons.push([
-    {
-      text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-      style: BUTTON_STYLE.DANGER,
-      callback_data: `menu:${activeLang}`,
-    },
-    {
-      text: isEn ? '🏠 Home' : '🏠 سەرەتا',
-      style: BUTTON_STYLE.PRIMARY,
-      callback_data: 'home',
-    },
-  ]);
+  buttons.push(buildNavFooterRow(activeLang, `menu:${activeLang}`));
 
   return sendOrEditMessage(botToken, chatId, lines.join('\n'), buttons, editTarget, {
     disable_web_page_preview: true,
@@ -1340,35 +1312,28 @@ async function handleLatestForChat(botToken, chatId, lang, origin, env, editTarg
     const yearTag = item.year || item.century ? ` <i>(${escapeTelegramHtml(item.year || item.century)})</i>` : '';
     latestRows.push(`${idx + 1}. <b>${escapeTelegramHtml(item.name)}</b>${yearTag}`);
     const label = item.name.length > 42 ? `${item.name.slice(0, 40)}…` : item.name;
+    const icon = getTopicButtonIcon(item.category || item.tag);
     buttons.push([
-      {
-        text: `📌 ${label}`,
-        style: getCategoryButtonStyle(item.category || item.tag, idx),
-        callback_data: `tp:${lang}:${item.id}:l`,
-      },
+      styledButton(
+        {
+          text: `${icon} ${label}`,
+          callback_data: `tp:${lang}:${item.id}:l`,
+        },
+        idx % 2 === 0 ? BUTTON_STYLE.PRIMARY : undefined
+      ),
     ]);
   });
 
   const lines = [
     isEn ? '🆕 <b>Latest Historical Topics</b>' : '🆕 <b>نوێترین بابەتە مێژووییەکان</b>',
+    '✦ ━━━━━━━━━━━━━━ ✦',
     '',
     richBlockquote(latestRows.join('\n')),
     '',
     isEn ? '👇 <i>Tap any entry below to read it:</i>' : '👇 <i>هەر بابەتێک دابگریت پوختەکەیت بۆ دەکاتەوە:</i>',
   ];
 
-  buttons.push([
-    {
-      text: isEn ? '🔙 Back' : '🔙 گەڕانەوە',
-      style: BUTTON_STYLE.DANGER,
-      callback_data: `menu:${lang}`,
-    },
-    {
-      text: isEn ? '🏠 Home' : '🏠 سەرەتا',
-      style: BUTTON_STYLE.PRIMARY,
-      callback_data: 'home',
-    },
-  ]);
+  buttons.push(buildNavFooterRow(lang, `menu:${lang}`));
 
   return sendOrEditMessage(botToken, chatId, lines.join('\n'), buttons, editTarget, {
     disable_web_page_preview: true,
@@ -2401,7 +2366,7 @@ function buildNewTopicBroadcastPayload(
         text: isEn
           ? '📂 More Topics in This Category'
           : '📂 بابەتی زیاتر لە هەمان پۆلێن',
-        style: BUTTON_STYLE.PRIMARY,
+        style: BUTTON_STYLE.SUCCESS,
         callback_data: fitCallbackData(
           `cat:${lang}:${safeCatId}:0`,
           `cats:${lang}`
