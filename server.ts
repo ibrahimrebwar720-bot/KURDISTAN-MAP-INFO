@@ -5,6 +5,8 @@ import http from 'http';
 import path from 'path';
 import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentParameters } from '@google/genai';
 import {
+  callTelegramApi,
+  cleanBotToken,
   handleBotSearchRequest,
   handleBotTopicRequest,
   handleTelegramWebhookRequest,
@@ -12,8 +14,44 @@ import {
   handleTelegramStatusRequest,
   handleTelegramBroadcastAuthRequest,
   handleTelegramBroadcastTopicRequest,
+  isPreviewAuthGatedOrigin,
+  isSameOriginWriteAllowed,
+  resolveEffectiveWebhookSecret,
+  resolveSiteOrigin,
+  syncTelegramBotCommandsAndMenu,
+  validatePublicWebhookOrigin,
+  verifyAdminBroadcastBearer,
 } from './functions/_telegramBot.js';
-import { createMemoryTelegramStore } from './functions/_telegramD1Store.js';
+import { createMemoryTelegramStore } from './functions/_telegramMemoryStore.js';
+import { getTopicById } from './functions/_encyclopediaSearch.js';
+import { isSqlConfigured } from './src/db/index.ts';
+import { createPostgresTelegramStore } from './src/db/telegramStore.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
+import { createWatermarkedTelegramPhoto } from './server/watermarkImage.ts';
+import {
+  fetchDecryptedMegaImage,
+  isValidMegaParams,
+  normalizeMegaId,
+  normalizeMegaKey,
+} from './server/megaImage.ts';
+
+const ADMIN_EMAIL = 'ibrahimrebwar88@gmail.com';
+
+async function verifyFirebaseAdminIdToken(token: string): Promise<boolean> {
+  const trimmed = String(token || '').trim();
+  if (!trimmed || trimmed.split('.').length !== 3) return false;
+  try {
+    const decoded = await adminAuth.verifyIdToken(trimmed);
+    return Boolean(
+      decoded &&
+        decoded.email_verified === true &&
+        typeof decoded.email === 'string' &&
+        decoded.email.toLowerCase() === ADMIN_EMAIL
+    );
+  } catch {
+    return false;
+  }
+}
 
 function parseCliArg(flag: string): string | undefined {
   const args = process.argv.slice(2);
@@ -305,9 +343,169 @@ interface TranslateFactRequestBody {
 
 async function startServer() {
   const app = express();
-  const telegramStore = createMemoryTelegramStore();
-  const telegramEnv = Object.assign({}, process.env, { TELEGRAM_STORE: telegramStore });
+  const sqlEnabled = isSqlConfigured();
+  const telegramStore = sqlEnabled ? createPostgresTelegramStore() : createMemoryTelegramStore();
+
+  let pollingActive = false;
+  let pollingAbortController: AbortController | null = null;
+  let pollingTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollingOffset = 0;
+
+  const stopPolling = () => {
+    pollingActive = false;
+    if (pollingTimer) {
+      clearTimeout(pollingTimer);
+      pollingTimer = null;
+    }
+    if (pollingAbortController) {
+      pollingAbortController.abort();
+      pollingAbortController = null;
+    }
+  };
+
+  const telegramEnv: Record<string, unknown> = Object.assign({}, process.env, {
+    TELEGRAM_STORE: telegramStore,
+    TELEGRAM_STORAGE_ENGINE: sqlEnabled ? 'cloudsql' : 'memory',
+    WATERMARK_PHOTO_PROCESSOR: createWatermarkedTelegramPhoto,
+    VERIFY_FIREBASE_ADMIN_TOKEN: verifyFirebaseAdminIdToken,
+    GET_POLLING_ACTIVE: () => pollingActive,
+    STOP_POLLING: stopPolling,
+  });
+
+  const dispatchPollingUpdate = async (update: unknown, originUrl: string) => {
+    const headers = new Headers({ 'Content-Type': 'application/json' });
+    const webhookSecret = await resolveEffectiveWebhookSecret(telegramEnv);
+    if (webhookSecret) {
+      headers.set('x-telegram-bot-api-secret-token', webhookSecret);
+    }
+    const syntheticReq = new globalThis.Request(`${originUrl}/api/telegram/webhook`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(update),
+    });
+    await handleTelegramWebhookRequest(syntheticReq, {
+      ...telegramEnv,
+      INTERNAL_POLLING_DISPATCH: true,
+    });
+  };
+
+  const startPolling = async (originUrl: string) => {
+    const botToken = cleanBotToken(process.env.TELEGRAM_BOT_TOKEN);
+    if (!botToken) {
+      throw new Error('TELEGRAM_BOT_TOKEN is not configured on the server.');
+    }
+    if (pollingActive) return;
+
+    const delRes = await callTelegramApi(botToken, 'deleteWebhook', {
+      drop_pending_updates: false,
+    });
+    if (!delRes?.ok) {
+      throw new Error(delRes?.description || 'Failed to switch Telegram bot from webhook to polling.');
+    }
+    await syncTelegramBotCommandsAndMenu(botToken, originUrl, telegramEnv).catch(() => {});
+
+    pollingActive = true;
+    let errorBackoffMs = 1000;
+
+    const pollNext = async () => {
+      if (!pollingActive) return;
+      const controller = new AbortController();
+      pollingAbortController = controller;
+      try {
+        const res = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            offset: pollingOffset,
+            timeout: 20,
+            allowed_updates: ['message', 'callback_query', 'inline_query'],
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          error_code?: number;
+          description?: string;
+          result?: Array<{ update_id?: number }>;
+        } | null;
+
+        if (!pollingActive) return;
+        if (!data?.ok) {
+          if (data?.error_code === 401 || data?.error_code === 409) {
+            console.warn('Telegram polling stopped:', data?.description || data?.error_code);
+            stopPolling();
+            return;
+          }
+          throw new Error(data?.description || `HTTP ${res.status}`);
+        }
+
+        errorBackoffMs = 1000;
+        const updates = Array.isArray(data.result) ? data.result : [];
+        for (const update of updates) {
+          if (typeof update?.update_id === 'number') {
+            pollingOffset = Math.max(pollingOffset, update.update_id + 1);
+          }
+          await dispatchPollingUpdate(update, originUrl).catch((err) => {
+            console.error('Polling update dispatch failed:', err);
+          });
+        }
+      } catch (err) {
+        if (!pollingActive) return;
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        console.warn('Telegram polling cycle error:', err instanceof Error ? err.message : err);
+        const waitMs = errorBackoffMs;
+        errorBackoffMs = Math.min(8000, errorBackoffMs * 2);
+        pollingTimer = setTimeout(() => {
+          void pollNext();
+        }, waitMs);
+        return;
+      }
+
+      if (pollingActive) {
+        pollingTimer = setTimeout(() => {
+          void pollNext();
+        }, 120);
+      }
+    };
+
+    void pollNext();
+  };
+
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use((_req: Request, res: Response, next: (err?: unknown) => void) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
+
+  const imageProxyRateMap = new Map<string, { count: number; resetAt: number }>();
+  const aiTranslateRateMap = new Map<string, { count: number; resetAt: number }>();
+
+  const checkRateLimit = (
+    bucketMap: Map<string, { count: number; resetAt: number }>,
+    key: string,
+    maxRequests: number,
+    windowMs: number
+  ): boolean => {
+    const now = Date.now();
+    const entry = bucketMap.get(key);
+    if (entry && entry.resetAt > now) {
+      if (entry.count >= maxRequests) {
+        return true;
+      }
+      entry.count += 1;
+      return false;
+    }
+    if (bucketMap.size > 5000) {
+      bucketMap.clear();
+    }
+    bucketMap.set(key, { count: 1, resetAt: now + windowMs });
+    return false;
+  };
+
   app.use(express.json({ limit: '4mb' }));
   app.use((err: unknown, _req: Request, res: Response, next: (err?: unknown) => void) => {
     if (err instanceof SyntaxError && 'body' in err) {
@@ -317,6 +515,36 @@ async function startServer() {
     next(err);
   });
 
+  const buildFullUrl = (req: Request): string => {
+    const forwardedProto = String(req.get('x-forwarded-proto') || '')
+      .split(',')[0]
+      .trim();
+    const protocol = forwardedProto || req.protocol || 'http';
+    const forwardedHost = String(req.get('x-forwarded-host') || '')
+      .split(',')[0]
+      .trim();
+    const host = forwardedHost || req.get('host') || `localhost:${PORT}`;
+    return `${protocol}://${host}${req.originalUrl}`;
+  };
+
+  const toWebRequest = (req: Request): globalThis.Request => {
+    const fullUrl = buildFullUrl(req);
+    const headers = new Headers();
+    for (const [key, val] of Object.entries(req.headers)) {
+      if (typeof val === 'string') {
+        headers.set(key, val);
+      } else if (Array.isArray(val)) {
+        headers.set(key, val.join(', '));
+      }
+    }
+    const hasBody = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
+    return new globalThis.Request(fullUrl, {
+      method: req.method,
+      headers,
+      body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
+    });
+  };
+
   const adaptWebHandler =
     (
       handler: (request: globalThis.Request, env: Record<string, unknown>) => Promise<globalThis.Response>,
@@ -324,23 +552,7 @@ async function startServer() {
     ) =>
     async (req: Request, res: Response) => {
       try {
-        const protocol = req.protocol || 'http';
-        const host = req.get('host') || `localhost:${PORT}`;
-        const fullUrl = `${protocol}://${host}${req.originalUrl}`;
-        const headers = new Headers();
-        for (const [key, val] of Object.entries(req.headers)) {
-          if (typeof val === 'string') {
-            headers.set(key, val);
-          } else if (Array.isArray(val)) {
-            headers.set(key, val.join(', '));
-          }
-        }
-        const hasBody = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
-        const webReq = new globalThis.Request(fullUrl, {
-          method: req.method,
-          headers,
-          body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
-        });
+        const webReq = toWebRequest(req);
         const webRes = await handler(webReq, env);
         res.status(webRes.status);
         webRes.headers.forEach((value, key) => {
@@ -355,22 +567,223 @@ async function startServer() {
     };
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, service: 'kurdistan-info-map-server' });
+    res.json({
+      ok: true,
+      service: 'kurdistan-info-map-server',
+      storage: sqlEnabled ? 'cloudsql' : 'memory',
+    });
   });
 
-  app.options('/api/bot/search', adaptWebHandler(handleBotSearchRequest));
-  app.get('/api/bot/search', adaptWebHandler(handleBotSearchRequest));
-  app.options('/api/bot/topic', adaptWebHandler(handleBotTopicRequest));
-  app.get('/api/bot/topic', adaptWebHandler(handleBotTopicRequest));
+  app.options('/api/bot/search', adaptWebHandler(handleBotSearchRequest, telegramEnv));
+  app.get('/api/bot/search', adaptWebHandler(handleBotSearchRequest, telegramEnv));
+  app.options('/api/bot/topic', adaptWebHandler(handleBotTopicRequest, telegramEnv));
+  app.get('/api/bot/topic', adaptWebHandler(handleBotTopicRequest, telegramEnv));
+  app.get('/api/image/mega', async (req: Request, res: Response) => {
+    try {
+      if (checkRateLimit(imageProxyRateMap, `mega:${req.ip || 'unknown'}`, 120, 60_000)) {
+        res.status(429).json({ ok: false, error: 'Too many image requests. Please wait a moment.' });
+        return;
+      }
+      const id = normalizeMegaId(typeof req.query.id === 'string' ? req.query.id : '');
+      const key = normalizeMegaKey(typeof req.query.key === 'string' ? req.query.key : '');
+      const size = req.query.size === 'thumb' ? 'thumb' : 'full';
+
+      if (!isValidMegaParams(id, key)) {
+        res.status(400).json({ ok: false, error: 'Invalid Mega file identifier or decryption key.' });
+        return;
+      }
+
+      const outcome = await fetchDecryptedMegaImage(id, key, {
+        size,
+        rasterizeSvg: true,
+      });
+
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ ok: false, error: outcome.error });
+        return;
+      }
+
+      res.status(200);
+      res.setHeader('Content-Type', outcome.contentType);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(outcome.buffer);
+    } catch (err) {
+      console.error('Mega image proxy error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to serve Mega image.' });
+    }
+  });
+  app.get('/api/telegram/topic-photo', async (req: Request, res: Response) => {
+    try {
+      if (checkRateLimit(imageProxyRateMap, `tgphoto:${req.ip || 'unknown'}`, 120, 60_000)) {
+        res.status(429).json({ ok: false, error: 'Too many photo requests. Please wait a moment.' });
+        return;
+      }
+      const rawId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+      if (!/^\d{1,18}$/.test(rawId)) {
+        res.status(400).json({ ok: false, error: 'Invalid numeric topic id.' });
+        return;
+      }
+      const topicId = Number(rawId);
+      if (!Number.isSafeInteger(topicId) || topicId <= 0) {
+        res.status(400).json({ ok: false, error: 'Invalid numeric topic id.' });
+        return;
+      }
+      const lang = req.query.lang === 'en' ? 'en' : 'ckb';
+      const topic = await getTopicById(topicId, { lang, env: telegramEnv });
+      if (!topic?.imageUrl) {
+        res.status(404).json({ ok: false, error: 'Topic photo not found.' });
+        return;
+      }
+      const watermarked = await createWatermarkedTelegramPhoto(topic.imageUrl);
+      if (!watermarked?.buffer) {
+        res.status(502).json({ ok: false, error: 'Could not watermark topic photo.' });
+        return;
+      }
+      res.status(200);
+      res.setHeader('Content-Type', watermarked.contentType || 'image/jpeg');
+      res.setHeader('Content-Disposition', `inline; filename="${watermarked.filename || 'kurdistan-info-map.jpg'}"`);
+      res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(watermarked.buffer);
+    } catch (err) {
+      console.error('Telegram topic photo watermark error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to serve watermarked photo.' });
+    }
+  });
   app.post('/api/telegram/webhook', adaptWebHandler(handleTelegramWebhookRequest, telegramEnv));
   app.post('/api/telegram/setup', adaptWebHandler(handleTelegramSetupRequest, telegramEnv));
   app.get('/api/telegram/status', adaptWebHandler(handleTelegramStatusRequest, telegramEnv));
+  app.post('/api/telegram/polling', async (req: Request, res: Response) => {
+    try {
+      const webReq = toWebRequest(req);
+      if (!isSameOriginWriteAllowed(webReq)) {
+        res.status(403).json({ ok: false, error: 'Forbidden cross-origin request.' });
+        return;
+      }
+      const authorized = await verifyAdminBroadcastBearer(webReq, telegramEnv);
+      if (!authorized) {
+        res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized polling request.' });
+        return;
+      }
+      const action = req.body?.action === 'stop' ? 'stop' : 'start';
+      if (action === 'stop') {
+        stopPolling();
+        res.json({ ok: true, pollingActive: false });
+        return;
+      }
+      const origin = resolveSiteOrigin(webReq, telegramEnv);
+      await startPolling(origin);
+      res.json({ ok: true, pollingActive: true });
+    } catch (err) {
+      console.error('Telegram polling toggle error:', err);
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to toggle Telegram polling.',
+      });
+    }
+  });
   app.get('/api/telegram/broadcast-auth', adaptWebHandler(handleTelegramBroadcastAuthRequest, telegramEnv));
   app.post('/api/telegram/broadcast-auth', adaptWebHandler(handleTelegramBroadcastAuthRequest, telegramEnv));
   app.post('/api/telegram/broadcast-topic', adaptWebHandler(handleTelegramBroadcastTopicRequest, telegramEnv));
 
+  const visitRateMap = new Map<string, { count: number; resetAt: number }>();
+
+  app.post('/api/analytics/visit', async (req: Request, res: Response) => {
+    try {
+      const webReq = toWebRequest(req);
+      if (!isSameOriginWriteAllowed(webReq)) {
+        res.status(403).json({ ok: false, error: 'Forbidden cross-origin request.' });
+        return;
+      }
+
+      const rawVisitorId = typeof req.body?.visitorId === 'string' ? req.body.visitorId.trim() : '';
+      if (!/^[a-zA-Z0-9_-]{8,64}$/.test(rawVisitorId)) {
+        res.status(400).json({ ok: false, error: 'Invalid visitor identifier.' });
+        return;
+      }
+
+      const rateKey = `${req.ip || 'unknown'}:${rawVisitorId}`;
+      const now = Date.now();
+      const rateEntry = visitRateMap.get(rateKey);
+      if (rateEntry && rateEntry.resetAt > now) {
+        if (rateEntry.count >= 25) {
+          res.status(429).json({ ok: false, error: 'Too many analytics requests.' });
+          return;
+        }
+        rateEntry.count += 1;
+      } else {
+        if (visitRateMap.size > 5000) {
+          visitRateMap.clear();
+        }
+        visitRateMap.set(rateKey, { count: 1, resetAt: now + 60_000 });
+      }
+
+      const language = req.body?.language === 'en' ? 'en' : 'ckb';
+      const deviceType = req.body?.deviceType === 'mobile' ? 'mobile' : 'desktop';
+
+      await telegramStore.recordSiteVisit({
+        visitorId: rawVisitorId,
+        language,
+        deviceType,
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Analytics visit recording error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to record visit.' });
+    }
+  });
+
+  app.get('/api/admin/user-stats', async (req: Request, res: Response) => {
+    try {
+      const webReq = toWebRequest(req);
+      const authorized = await verifyAdminBroadcastBearer(webReq, telegramEnv);
+      if (!authorized) {
+        res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized.' });
+        return;
+      }
+
+      const [website, telegram] = await Promise.all([
+        telegramStore.getSiteAnalytics(),
+        telegramStore.getStats(),
+      ]);
+
+      res.json({
+        ok: true,
+        website,
+        telegram,
+        storageEngine: sqlEnabled ? 'cloudsql' : 'memory',
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      console.error('Admin user stats fetch error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to load user analytics.' });
+    }
+  });
+
   app.post('/api/translate-fact', async (req: Request, res: Response) => {
     try {
+      const webReq = toWebRequest(req);
+      if (!isSameOriginWriteAllowed(webReq)) {
+        res.status(403).json({ error: 'Forbidden cross-origin request.', code: 'FORBIDDEN_ORIGIN' });
+        return;
+      }
+      const authorized = await verifyAdminBroadcastBearer(webReq, telegramEnv);
+      if (!authorized) {
+        res.status(401).json({ error: 'Administrator authentication required.', code: 'UNAUTHORIZED' });
+        return;
+      }
+      if (checkRateLimit(aiTranslateRateMap, `ai:${req.ip || 'unknown'}`, 60, 60_000)) {
+        res.status(429).json({
+          error: 'Too many translation requests. Please wait a minute and try again.',
+          code: 'QUOTA_EXHAUSTED',
+          retryAfterSeconds: 60,
+        });
+        return;
+      }
+
       const body = (req.body || {}) as TranslateFactRequestBody;
       const fact = body.fact;
       const targetLanguage: 'en' | 'ckb' = body.targetLanguage === 'ckb' ? 'ckb' : 'en';
@@ -610,6 +1023,25 @@ async function startServer() {
 
   app.post('/api/translate-collection', async (req: Request, res: Response) => {
     try {
+      const webReq = toWebRequest(req);
+      if (!isSameOriginWriteAllowed(webReq)) {
+        res.status(403).json({ error: 'Forbidden cross-origin request.', code: 'FORBIDDEN_ORIGIN' });
+        return;
+      }
+      const authorized = await verifyAdminBroadcastBearer(webReq, telegramEnv);
+      if (!authorized) {
+        res.status(401).json({ error: 'Administrator authentication required.', code: 'UNAUTHORIZED' });
+        return;
+      }
+      if (checkRateLimit(aiTranslateRateMap, `ai:${req.ip || 'unknown'}`, 60, 60_000)) {
+        res.status(429).json({
+          error: 'Too many translation requests. Please wait a minute and try again.',
+          code: 'QUOTA_EXHAUSTED',
+          retryAfterSeconds: 60,
+        });
+        return;
+      }
+
       const { name, description, targetLanguage } = (req.body || {}) as {
         name?: string;
         description?: string;
@@ -842,8 +1274,31 @@ if (typeof globalThis.customElements !== "undefined" && !globalThis.customElemen
     });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        etag: true,
+        lastModified: true,
+        setHeaders(res, filePath) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (
+            /\.(?:woff2?|ttf|png|webp|jpg|jpeg|svg|ico)$/i.test(normalized)
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+          } else if (
+            normalized.endsWith('/index.html') ||
+            normalized.endsWith('/sw.js') ||
+            normalized.endsWith('/manifest.webmanifest') ||
+            normalized.endsWith('/manifest.json')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -861,8 +1316,83 @@ if (typeof globalThis.customElements !== "undefined" && !globalThis.customElemen
     res.status(500).send('Internal server error');
   });
 
+  const autoConnectTelegramOnBoot = async () => {
+    const botToken = cleanBotToken(process.env.TELEGRAM_BOT_TOKEN);
+    if (!botToken) return;
+
+    try {
+      const [meInfo, webhookInfo] = await Promise.all([
+        callTelegramApi(botToken, 'getMe', {}).catch(() => null),
+        callTelegramApi(botToken, 'getWebhookInfo', {}).catch(() => null),
+      ]);
+
+      if (!meInfo?.ok) {
+        console.warn(
+          'Telegram auto-connect skipped: bot token rejected by Telegram:',
+          meInfo?.description || 'Unauthorized'
+        );
+        return;
+      }
+
+      const existingWebhookUrl = String(webhookInfo?.result?.url || '').trim();
+      const webhookSecret = await resolveEffectiveWebhookSecret(telegramEnv);
+      const publicSiteRaw = String(process.env.PUBLIC_SITE_URL || '').trim();
+      const appUrlRaw = String(process.env.APP_URL || '').trim();
+
+      if (!isProd) {
+        if (!existingWebhookUrl) {
+          const fallbackOrigin =
+            validatePublicWebhookOrigin(publicSiteRaw) ||
+            'https://kurdistan-info-map.ai.studio';
+          await startPolling(fallbackOrigin);
+          console.log(
+            `Telegram live polling auto-started for @${meInfo.result?.username || 'bot'}.`
+          );
+        } else {
+          console.log(
+            `Telegram webhook already configured (${existingWebhookUrl}); dev polling skipped.`
+          );
+        }
+        return;
+      }
+
+      const targetOrigin =
+        validatePublicWebhookOrigin(publicSiteRaw) ||
+        validatePublicWebhookOrigin(appUrlRaw);
+      if (!targetOrigin || isPreviewAuthGatedOrigin(targetOrigin)) {
+        return;
+      }
+
+      const targetWebhookUrl = `${targetOrigin}/api/telegram/webhook`;
+
+      if (!existingWebhookUrl) {
+        const setRes = await callTelegramApi(botToken, 'setWebhook', {
+          url: targetWebhookUrl,
+          allowed_updates: ['message', 'callback_query', 'inline_query'],
+          ...(webhookSecret ? { secret_token: webhookSecret } : {}),
+        });
+        if (setRes?.ok) {
+          await syncTelegramBotCommandsAndMenu(botToken, targetOrigin, telegramEnv).catch(
+            () => {}
+          );
+          console.log(`Telegram 24/7 webhook auto-connected to ${targetWebhookUrl}`);
+        } else {
+          console.warn('Telegram production auto-setWebhook failed:', setRes?.description);
+        }
+      }
+    } catch (err) {
+      console.warn(
+        'Telegram auto-connect non-fatal error:',
+        err instanceof Error ? err.message : err
+      );
+    }
+  };
+
   httpServer.listen(PORT, HOST, () => {
     console.log(`Server running on http://${HOST}:${PORT}`);
+    setTimeout(() => {
+      void autoConnectTelegramOnBoot();
+    }, 1200);
   });
 }
 

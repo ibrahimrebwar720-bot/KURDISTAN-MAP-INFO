@@ -15,7 +15,6 @@ import {
   resolveTopicCategoryId,
   searchEncyclopedia,
 } from './_encyclopediaSearch.js';
-import { createTelegramD1Store } from './_telegramD1Store.js';
 
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
@@ -52,6 +51,13 @@ function timingSafeEqualString(a, b) {
   return diff === 0;
 }
 
+export function cleanBotToken(rawToken) {
+  return String(rawToken || '')
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .trim();
+}
+
 export function resolveSiteOrigin(request, env = {}) {
   const configured = String(env.PUBLIC_SITE_URL || '').trim();
   if (configured && /^https?:\/\//i.test(configured)) {
@@ -59,7 +65,18 @@ export function resolveSiteOrigin(request, env = {}) {
   }
   try {
     const reqUrl = new URL(request.url);
-    if (reqUrl.origin && reqUrl.origin !== 'null') {
+    if (
+      reqUrl.origin &&
+      reqUrl.origin !== 'null' &&
+      !isPreviewAuthGatedOrigin(reqUrl.origin)
+    ) {
+      return reqUrl.origin.replace(/\/+$/, '');
+    }
+    const appUrl = String(env.APP_URL || '').trim();
+    if (appUrl && /^https:\/\//i.test(appUrl)) {
+      return appUrl.replace(/\/+$/, '');
+    }
+    if (reqUrl.origin && reqUrl.origin !== 'null' && /^https:\/\//i.test(reqUrl.origin)) {
       return reqUrl.origin.replace(/\/+$/, '');
     }
   } catch {
@@ -69,12 +86,23 @@ export function resolveSiteOrigin(request, env = {}) {
   if (appUrl && /^https?:\/\//i.test(appUrl)) {
     return appUrl.replace(/\/+$/, '');
   }
-  return 'https://kurdistan-map-info.pages.dev';
+  return 'https://kurdistan-info-map.ai.studio';
+}
+
+function buildWatermarkedTopicPhotoUrl(origin, topicId, lang = 'ckb') {
+  const cleanOrigin = String(origin || '').replace(/\/+$/, '');
+  if (!/^https:\/\//i.test(cleanOrigin) || isPreviewAuthGatedOrigin(cleanOrigin)) {
+    return '';
+  }
+  const normalizedLang = lang === 'en' ? 'en' : 'ckb';
+  return `${cleanOrigin}/api/telegram/topic-photo?id=${encodeURIComponent(String(topicId))}&lang=${normalizedLang}`;
 }
 
 function formatPublicTopicPayload(fact, lang, origin, score) {
   const { summary, hasMore } = buildTopicSummary(fact, lang, 440);
   const url = buildTopicWebsiteUrl(origin, fact.id, lang);
+  const rawImageUrl = fact.imageUrl || '';
+  const watermarkedImageUrl = rawImageUrl ? buildWatermarkedTopicPhotoUrl(origin, fact.id, lang) : '';
   return {
     id: fact.id,
     name: fact.name,
@@ -86,7 +114,7 @@ function formatPublicTopicPayload(fact, lang, origin, score) {
     century: fact.century,
     region: fact.region,
     category: fact.category || fact.tag,
-    imageUrl: fact.imageUrl || '',
+    imageUrl: watermarkedImageUrl || rawImageUrl,
     url,
     ...(typeof score === 'number' ? { score } : {}),
   };
@@ -388,7 +416,7 @@ async function sendMessageReaction(botToken, chatId, messageId, emoji = '⚡') {
   }
 }
 
-async function callTelegramApi(botToken, method, payload) {
+export async function callTelegramApi(botToken, method, payload) {
   const send = async (bodyPayload) => {
     const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
       method: 'POST',
@@ -436,6 +464,160 @@ async function callTelegramApi(botToken, method, payload) {
   return data;
 }
 
+const telegramWatermarkFileIdCache = new Map();
+const MAX_WATERMARK_FILE_ID_CACHE = 250;
+const WATERMARK_FILE_ID_CACHE_PREFIX = 'wm_v3:';
+
+function getCachedWatermarkedFileId(rawPhotoUrl) {
+  if (!rawPhotoUrl) return null;
+  return telegramWatermarkFileIdCache.get(`${WATERMARK_FILE_ID_CACHE_PREFIX}${rawPhotoUrl}`) || null;
+}
+
+function setCachedWatermarkedFileId(rawPhotoUrl, fileId) {
+  if (!rawPhotoUrl || !fileId) return;
+  const cacheKey = `${WATERMARK_FILE_ID_CACHE_PREFIX}${rawPhotoUrl}`;
+  if (telegramWatermarkFileIdCache.size >= MAX_WATERMARK_FILE_ID_CACHE && !telegramWatermarkFileIdCache.has(cacheKey)) {
+    const oldestKey = telegramWatermarkFileIdCache.keys().next().value;
+    if (oldestKey) telegramWatermarkFileIdCache.delete(oldestKey);
+  }
+  telegramWatermarkFileIdCache.set(cacheKey, fileId);
+}
+
+function extractLargestTelegramPhotoFileId(result) {
+  const photos = result?.result?.photo;
+  if (!Array.isArray(photos) || photos.length === 0) return null;
+  const largest = photos[photos.length - 1];
+  return typeof largest?.file_id === 'string' && largest.file_id ? largest.file_id : null;
+}
+
+async function callTelegramPhotoUpload(
+  botToken,
+  payload,
+  imageBuffer,
+  filename = 'kurdistan-info-map.jpg',
+  contentType = 'image/jpeg'
+) {
+  const buildFormData = (bodyPayload) => {
+    const form = new FormData();
+    for (const [k, v] of Object.entries(bodyPayload || {})) {
+      if (v === undefined || v === null || k === 'photo') continue;
+      if (typeof v === 'object') {
+        form.append(k, JSON.stringify(v));
+      } else {
+        form.append(k, String(v));
+      }
+    }
+    const bytes =
+      imageBuffer instanceof Uint8Array
+        ? new Uint8Array(imageBuffer.buffer, imageBuffer.byteOffset, imageBuffer.byteLength)
+        : new Uint8Array(imageBuffer);
+    const blob = new Blob([bytes], { type: contentType });
+    form.append('photo', blob, filename);
+    return form;
+  };
+
+  const send = async (bodyPayload) => {
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+      method: 'POST',
+      body: buildFormData(bodyPayload),
+    });
+    try {
+      const json = await res.json();
+      if (!json.ok && !json.error_code && res.status >= 400) {
+        json.error_code = res.status;
+      }
+      return json;
+    } catch {
+      return { ok: false, error_code: res.status, description: `HTTP ${res.status}` };
+    }
+  };
+
+  let currentPayload = payload;
+  let data = null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    data = await send(currentPayload);
+    if (data?.ok) return data;
+
+    if (data?.error_code === 429) {
+      const retryAfterSec = Math.min(Math.max(Number(data?.parameters?.retry_after || 1), 1), 8);
+      await new Promise((resolve) => setTimeout(resolve, retryAfterSec * 1000));
+      continue;
+    }
+
+    const desc = String(data?.description || '');
+    let retried = false;
+    if (currentPayload?.reply_markup?.inline_keyboard && /\bstyle\b/i.test(desc)) {
+      currentPayload = stripButtonStyles(currentPayload);
+      retried = true;
+    }
+    if ('message_effect_id' in (currentPayload || {}) && /\beffect/i.test(desc)) {
+      currentPayload = stripEffectId(currentPayload);
+      retried = true;
+    }
+    if (!retried) break;
+  }
+
+  return data;
+}
+
+async function sendWatermarkedPhotoToChat(botToken, payload, env = {}) {
+  const rawPhotoUrl = typeof payload?.photo === 'string' ? payload.photo.trim() : '';
+  const processor = typeof env?.WATERMARK_PHOTO_PROCESSOR === 'function' ? env.WATERMARK_PHOTO_PROCESSOR : null;
+
+  if (rawPhotoUrl && processor) {
+    const cachedFileId = getCachedWatermarkedFileId(rawPhotoUrl);
+    if (cachedFileId) {
+      const cachedRes = await callTelegramApi(botToken, 'sendPhoto', {
+        ...payload,
+        photo: cachedFileId,
+      });
+      if (cachedRes?.ok) {
+        return cachedRes;
+      }
+      const errDesc = String(cachedRes?.description || '');
+      if (!/bot was blocked|chat not found|user is deactivated|kicked|forbidden/i.test(errDesc)) {
+        telegramWatermarkFileIdCache.delete(`${WATERMARK_FILE_ID_CACHE_PREFIX}${rawPhotoUrl}`);
+      } else {
+        return cachedRes;
+      }
+    }
+
+    try {
+      const processed = await processor(rawPhotoUrl);
+      if (processed?.buffer) {
+        const uploadRes = await callTelegramPhotoUpload(
+          botToken,
+          payload,
+          processed.buffer,
+          processed.filename || 'kurdistan-info-map.jpg',
+          processed.contentType || 'image/jpeg'
+        );
+        const newFileId = extractLargestTelegramPhotoFileId(uploadRes);
+        if (uploadRes?.ok && newFileId) {
+          setCachedWatermarkedFileId(rawPhotoUrl, newFileId);
+        }
+        if (uploadRes?.ok) {
+          return uploadRes;
+        }
+        console.warn(
+          '[Watermark] Telegram sendPhoto upload rejected:',
+          uploadRes?.error_code,
+          uploadRes?.description || 'Unknown error'
+        );
+        return uploadRes;
+      }
+      console.warn('[Watermark] Processor returned null for image URL:', rawPhotoUrl);
+      return { ok: false, description: 'Watermark processor could not prepare photo.' };
+    } catch (err) {
+      console.warn('[Watermark] Watermarked upload error:', err);
+      return { ok: false, description: err instanceof Error ? err.message : 'Watermark error' };
+    }
+  }
+
+  return callTelegramApi(botToken, 'sendPhoto', payload);
+}
+
 const textEncoder = new TextEncoder();
 function fitCallbackData(candidate, fallback) {
   if (textEncoder.encode(candidate).length <= 64) return candidate;
@@ -468,12 +650,30 @@ function richBlockquote(rawHtmlContent, expandable = false) {
     : `<blockquote>${rawHtmlContent}</blockquote>`;
 }
 
+const BOT_ROAD_NOISE_RE = /\b(road|rd|street|st|avenue|ave|highway|hwy|route|rte|lane|ln|boulevard|blvd|drive|dr|way)\b|شەقام|ڕێگا|جادە/i;
+
+function extractCleanBotLocation(fact) {
+  const cleanFirstSegment = (raw) => {
+    const trimmed = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!trimmed) return '';
+    const segments = trimmed
+      .split(/[,،|/]/)
+      .map((s) => s.trim())
+      .filter((s) => s && !BOT_ROAD_NOISE_RE.test(s) && !/^\d+$/.test(s));
+    return segments[0] || '';
+  };
+
+  const regionClean = cleanFirstSegment(fact?.region);
+  if (regionClean) return regionClean;
+  return cleanFirstSegment(fact?.desc);
+}
+
 function buildRichMetaLine(fact) {
   const metaParts = [];
-  if (fact.eraName) metaParts.push(`🏛 <b>${escapeTelegramHtml(fact.eraName)}</b>`);
   if (fact.year) metaParts.push(`📅 ${escapeTelegramHtml(fact.year)}`);
   else if (fact.century) metaParts.push(`📅 ${escapeTelegramHtml(fact.century)}`);
-  if (fact.region) metaParts.push(`📍 ${escapeTelegramHtml(fact.region)}`);
+  const cleanLocation = extractCleanBotLocation(fact);
+  if (cleanLocation) metaParts.push(`📍 ${escapeTelegramHtml(cleanLocation)}`);
   return metaParts.join(' · ');
 }
 
@@ -498,16 +698,9 @@ function buildTopicCaptionAndKeyboard(
   const maxSummaryLen = isPhotoCaption ? 340 : 680;
   const { summary } = buildTopicSummary(fact, lang, maxSummaryLen);
 
-  let descBlock = '';
-  if (fact.desc && fact.desc !== summary) {
-    const cleanDesc = fact.desc.length > 180 ? `${fact.desc.slice(0, 177)}...` : fact.desc;
-    descBlock = `<i>${escapeTelegramHtml(cleanDesc)}</i>`;
-  }
-
   // Safely build summary blockquote without ever slicing inside an open HTML tag
   const buildTextWithSummary = (rawSummary) => {
     const bodyLines = [...headerLines];
-    if (descBlock) bodyLines.push(descBlock);
     if (rawSummary) {
       const expandable = !isPhotoCaption && rawSummary.length > 260;
       bodyLines.push('', richBlockquote(escapeTelegramHtml(rawSummary), expandable));
@@ -521,10 +714,17 @@ function buildTopicCaptionAndKeyboard(
 
   let trimmedSummary = summary || '';
   let text = buildTextWithSummary(trimmedSummary);
-  if (isPhotoCaption && text.length > 980 && trimmedSummary.length > 80) {
-    const excess = text.length - 960;
-    trimmedSummary = `${trimmedSummary.slice(0, Math.max(60, trimmedSummary.length - excess))}...`;
-    text = buildTextWithSummary(trimmedSummary);
+  if (isPhotoCaption) {
+    for (let guard = 0; guard < 5 && text.length > 1005 && trimmedSummary.length > 30; guard++) {
+      const excess = text.length - 980;
+      const nextLen = Math.max(25, trimmedSummary.length - Math.max(20, excess));
+      trimmedSummary = `${trimmedSummary.slice(0, nextLen).trim()}...`;
+      text = buildTextWithSummary(trimmedSummary);
+    }
+    if (text.length > 1018) {
+      trimmedSummary = '';
+      text = buildTextWithSummary('');
+    }
   }
 
   const inlineKeyboard = [
@@ -636,63 +836,55 @@ async function sendTopicCardToChat(
     }
   }
 
+  const env = cardOptions?.env || {};
   const hasValidImageUrl = typeof fact.imageUrl === 'string' && /^https?:\/\//i.test(fact.imageUrl);
   const willUseEditText = Boolean(editTarget && editTarget.isTextMessage && editTarget.messageId);
+  const shouldSendPhoto = hasValidImageUrl;
+
   const { text, inlineKeyboard } = buildTopicCaptionAndKeyboard(
     fact,
     lang,
     origin,
     extraMatches,
     backTarget,
-    hasValidImageUrl && !willUseEditText,
+    shouldSendPhoto,
     {
       isSaved,
       showBookmark: cardOptions?.showBookmark !== false && Number(chatId) > 0,
     }
   );
 
-  // Inside interactive CallbackQuery flows on text messages, use editMessageText
-  // so every section and button stays responsive in-place on the same message.
-  if (willUseEditText) {
-    const messageWithPreview = hasValidImageUrl
-      ? `<a href="${escapeTelegramAttr(fact.imageUrl)}">&#8205;</a>${text}`
-      : text;
-    const extraOptions = hasValidImageUrl
-      ? {
-          link_preview_options: {
-            is_disabled: false,
-            url: fact.imageUrl,
-            prefer_large_media: true,
-            show_above_text: true,
-          },
-        }
-      : {
-          disable_web_page_preview: true,
-        };
-
-    return sendOrEditMessage(botToken, chatId, messageWithPreview, inlineKeyboard, editTarget, extraOptions);
-  }
-
   const isPrivateChat = Number(chatId) > 0;
   const effectOptions = effectId && isPrivateChat ? { message_effect_id: effectId } : {};
 
-  if (hasValidImageUrl) {
+  if (shouldSendPhoto) {
     await sendBotChatAction(botToken, chatId, 'upload_photo');
-    const photoResult = await callTelegramApi(botToken, 'sendPhoto', {
-      chat_id: chatId,
-      photo: fact.imageUrl,
-      caption: text,
-      parse_mode: 'HTML',
-      reply_markup: { inline_keyboard: inlineKeyboard },
-      ...effectOptions,
-    });
+    const photoResult = await sendWatermarkedPhotoToChat(
+      botToken,
+      {
+        chat_id: chatId,
+        photo: fact.imageUrl,
+        caption: text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: inlineKeyboard },
+        ...effectOptions,
+      },
+      env
+    );
     if (photoResult?.ok) {
       return photoResult;
     }
   }
 
+  // Fallback to clean text card if photo could not be delivered (never send raw image as a link preview).
+  if (willUseEditText) {
+    return sendOrEditMessage(botToken, chatId, text, inlineKeyboard, editTarget, {
+      disable_web_page_preview: true,
+    });
+  }
+
   return sendOrEditMessage(botToken, chatId, text, inlineKeyboard, null, {
-    disable_web_page_preview: false,
+    disable_web_page_preview: true,
     ...effectOptions,
   });
 }
@@ -1037,8 +1229,8 @@ async function sendStatsMessage(botToken, chatId, lang, store, editTarget = null
       botToken,
       chatId,
       isEn
-        ? '📊 Cloudflare D1 database is not bound yet. Add a D1 binding named <code>DB</code> in Worker Settings -> Bindings.'
-        : '📊 بنکەی زانیاریی Cloudflare D1 هێشتا نەبەستراوەتەوە. لە ڕێکخستنەکانی Worker -> Bindings بەستەری D1 بە ناوی <code>DB</code> زیاد بکە.',
+        ? '📊 Server database store is not connected yet.'
+        : '📊 بنکەی زانیاریی سێرڤەر هێشتا نەبەستراوەتەوە.',
       navKeyboard,
       editTarget,
       { disable_web_page_preview: true }
@@ -1052,7 +1244,7 @@ async function sendStatsMessage(botToken, chatId, lang, store, editTarget = null
     return sendOrEditMessage(
       botToken,
       chatId,
-      isEn ? '📊 Cloudflare D1 is currently unavailable.' : '📊 بنکەی زانیاریی Cloudflare D1 لە ئێستادا بەردەست نییە.',
+      isEn ? '📊 Server database is currently unavailable.' : '📊 بنکەی زانیاریی سێرڤەر لە ئێستادا بەردەست نییە.',
       navKeyboard,
       editTarget,
       { disable_web_page_preview: true }
@@ -1096,14 +1288,14 @@ async function sendStatsMessage(botToken, chatId, lang, store, editTarget = null
     isEn
       ? [
           '📊 <b>Bot Live Analytics</b>',
-          '<i>Owner Dashboard · Cloudflare D1</i>',
+          '<i>Owner Dashboard · Server Database</i>',
           '✦ ━━━━━━━━━━━━━━ ✦',
           '',
           richBlockquote(statLines.join('\n')),
         ].join('\n')
       : [
           '📊 <b>ئاماری زیندووی بۆت</b>',
-          '<i>داشبۆردی خاوەنی بۆت · Cloudflare D1</i>',
+          '<i>داشبۆردی خاوەنی بۆت · بنکەی زانیاریی سێرڤەر</i>',
           '✦ ━━━━━━━━━━━━━━ ✦',
           '',
           richBlockquote(statLines.join('\n')),
@@ -1168,11 +1360,6 @@ async function sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarge
   }
 
   buttons.push([
-    {
-      text: isEn ? '🕰 By Era' : '🕰 بەپێی سەردەم',
-      style: BUTTON_STYLE.SUCCESS,
-      callback_data: `facets:${lang}:era:0`,
-    },
     {
       text: isEn ? '📍 By Region' : '📍 بەپێی ناوچە',
       style: BUTTON_STYLE.PRIMARY,
@@ -1616,7 +1803,7 @@ async function handleQueryTextForChat(
       `sr:${sid}`,
       null,
       null,
-      cardOptions
+      { ...cardOptions, env }
     );
   }
 
@@ -1704,20 +1891,41 @@ async function handleLatestForChat(botToken, chatId, lang, origin, env, editTarg
   });
 }
 
+export async function resolveEffectiveWebhookSecret(env = {}) {
+  const explicit = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  if (explicit) return explicit;
+  const botToken = cleanBotToken(env.TELEGRAM_BOT_TOKEN);
+  if (!botToken) return '';
+  const key = await crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(botToken),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    textEncoder.encode('kurdistan-info-map-webhook-secret-v1')
+  );
+  return toHex(new Uint8Array(sig)).slice(0, 48);
+}
+
 /**
  * Telegram Bot Webhook Handler:
  * POST /api/telegram/webhook
  */
 export async function handleTelegramWebhookRequest(request, env = {}) {
-  const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
-  if (webhookSecret) {
+  const isInternalPolling = Boolean(env.INTERNAL_POLLING_DISPATCH);
+  const webhookSecret = await resolveEffectiveWebhookSecret(env);
+  if (!isInternalPolling && webhookSecret) {
     const incomingSecret = request.headers.get('x-telegram-bot-api-secret-token') || '';
     if (!timingSafeEqualString(incomingSecret, webhookSecret)) {
       return jsonResponse({ ok: false, error: 'Unauthorized webhook secret.' }, 401);
     }
   }
 
-  const botToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+  const botToken = cleanBotToken(env.TELEGRAM_BOT_TOKEN);
   if (!botToken) {
     return jsonResponse(
       { ok: false, error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' },
@@ -1737,9 +1945,7 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
   }
 
   const origin = resolveSiteOrigin(request, env);
-  const store =
-    env.TELEGRAM_STORE ||
-    createTelegramD1Store(env.DB || env.TELEGRAM_DB || env.D1_DB);
+  const store = env.TELEGRAM_STORE || null;
   try {
     await store?.recordUpdate?.(update);
   } catch (error) {
@@ -1764,7 +1970,7 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
 
       const inlineResults = items.map((fact) => {
         const isEn = lang === 'en';
-        const { summary } = buildTopicSummary(fact, lang, 450);
+        const { summary } = buildTopicSummary(fact, lang, 420);
         const directUrl = buildTopicWebsiteUrl(origin, fact.id, lang);
         const metaLine = buildRichMetaLine(fact);
         const msgLines = [`📌 <b>${escapeTelegramHtml(fact.name)}</b>`];
@@ -1773,7 +1979,73 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
         }
         if (summary) msgLines.push('', richBlockquote(escapeTelegramHtml(summary)));
 
-        const article = {
+        const watermarkedPhotoUrl = fact.imageUrl
+          ? buildWatermarkedTopicPhotoUrl(origin, fact.id, lang)
+          : '';
+        const cachedWatermarkedFileId = fact.imageUrl
+          ? getCachedWatermarkedFileId(fact.imageUrl)
+          : null;
+
+        const replyMarkup = {
+          inline_keyboard: [
+            [
+              {
+                text: isEn ? '📖 Read Full Details on Website' : '📖 خوێندنەوەی تەواو لە وێبسایت',
+                style: BUTTON_STYLE.SUCCESS,
+                url: directUrl,
+              },
+            ],
+          ],
+        };
+
+        // Send topics with images as native Telegram photos (never as link previews).
+        if (cachedWatermarkedFileId || watermarkedPhotoUrl) {
+          const { summary: shortSummary } = buildTopicSummary(fact, lang, 280);
+          const buildPhotoCaption = (rawSummary) => {
+            const captionLines = [`📌 <b>${escapeTelegramHtml(fact.name)}</b>`];
+            if (metaLine) captionLines.push(metaLine);
+            if (rawSummary) captionLines.push('', richBlockquote(escapeTelegramHtml(rawSummary)));
+            return captionLines.join('\n');
+          };
+          let photoCaptionSummary = shortSummary || '';
+          let caption = buildPhotoCaption(photoCaptionSummary);
+          for (let guard = 0; guard < 5 && caption.length > 1005 && photoCaptionSummary.length > 30; guard++) {
+            const excess = caption.length - 980;
+            const nextLen = Math.max(25, photoCaptionSummary.length - Math.max(20, excess));
+            photoCaptionSummary = `${photoCaptionSummary.slice(0, nextLen).trim()}...`;
+            caption = buildPhotoCaption(photoCaptionSummary);
+          }
+          if (caption.length > 1018) {
+            caption = buildPhotoCaption('');
+          }
+
+          if (cachedWatermarkedFileId) {
+            return {
+              type: 'photo',
+              id: `${lang}_${fact.id}`,
+              photo_file_id: cachedWatermarkedFileId,
+              title: fact.name,
+              description: fact.desc || summary.slice(0, 110),
+              caption,
+              parse_mode: 'HTML',
+              reply_markup: replyMarkup,
+            };
+          }
+
+          return {
+            type: 'photo',
+            id: `${lang}_${fact.id}`,
+            photo_url: watermarkedPhotoUrl,
+            thumbnail_url: watermarkedPhotoUrl,
+            title: fact.name,
+            description: fact.desc || summary.slice(0, 110),
+            caption,
+            parse_mode: 'HTML',
+            reply_markup: replyMarkup,
+          };
+        }
+
+        return {
           type: 'article',
           id: `${lang}_${fact.id}`,
           title: fact.name,
@@ -1781,23 +2053,10 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
           input_message_content: {
             message_text: msgLines.join('\n'),
             parse_mode: 'HTML',
+            disable_web_page_preview: true,
           },
-          reply_markup: {
-            inline_keyboard: [
-              [
-                {
-                  text: isEn ? '📖 Read Full Details on Website' : '📖 خوێندنەوەی تەواو لە وێبسایت',
-                  style: BUTTON_STYLE.SUCCESS,
-                  url: directUrl,
-                },
-              ],
-            ],
-          },
+          reply_markup: replyMarkup,
         };
-        if (fact.imageUrl) {
-          article.thumbnail_url = fact.imageUrl;
-        }
-        return article;
       });
 
       await callTelegramApi(botToken, 'answerInlineQuery', {
@@ -1892,6 +2151,7 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
               await sendTopicCardToChat(botToken, chatId, fact, lang, origin, [], backTarget, editTarget, null, {
                 store,
                 userId: callbackUserId,
+                env,
               });
             } else {
               callbackNotice = lang === 'en' ? 'Topic not found.' : 'ئەم بابەتە نەدۆزرایەوە.';
@@ -1927,17 +2187,25 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             await sendCategoryTopicsPage(botToken, chatId, lang, catId, page, origin, env, editTarget);
           } else if (action === 'facets') {
             const lang = parts[1] === 'en' ? 'en' : 'ckb';
-            const facetType = parts[2] === 'region' ? 'region' : 'era';
-            const page = Number(parts[3]) || 0;
-            await sendBotChatAction(botToken, chatId, 'typing');
-            await sendFacetsMenu(botToken, chatId, lang, facetType, page, origin, env, editTarget);
+            if (parts[2] !== 'region') {
+              await sendBotChatAction(botToken, chatId, 'typing');
+              await sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarget);
+            } else {
+              const page = Number(parts[3]) || 0;
+              await sendBotChatAction(botToken, chatId, 'typing');
+              await sendFacetsMenu(botToken, chatId, lang, 'region', page, origin, env, editTarget);
+            }
           } else if (action === 'ft') {
             const lang = parts[1] === 'en' ? 'en' : 'ckb';
-            const facetType = parts[2] === 'r' || parts[2] === 'region' ? 'region' : 'era';
-            const facetKey = parts[3] || '';
-            const page = Number(parts[4]) || 0;
-            await sendBotChatAction(botToken, chatId, 'typing');
-            await sendFacetTopicsPage(botToken, chatId, lang, facetType, facetKey, page, origin, env, editTarget);
+            if (parts[2] !== 'r' && parts[2] !== 'region') {
+              await sendBotChatAction(botToken, chatId, 'typing');
+              await sendCategoriesMenu(botToken, chatId, lang, origin, env, editTarget);
+            } else {
+              const facetKey = parts[3] || '';
+              const page = Number(parts[4]) || 0;
+              await sendBotChatAction(botToken, chatId, 'typing');
+              await sendFacetTopicsPage(botToken, chatId, lang, 'region', facetKey, page, origin, env, editTarget);
+            }
           } else if (action === 'bm') {
             const sub = parts[1];
             if (sub === 't') {
@@ -2005,7 +2273,7 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
                 `menu:${lang}`,
                 editTarget,
                 FREE_EFFECT_IDS.FIRE,
-                { store, userId: callbackUserId }
+                { store, userId: callbackUserId, env }
               );
             } else {
               callbackNotice = lang === 'en' ? 'No topics available.' : 'هیچ بابەتێک بەردەست نییە.';
@@ -2062,7 +2330,7 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
               `menu:${lang}`,
               null,
               FREE_EFFECT_IDS.CONFETTI,
-              { store, userId: message.from?.id }
+              { store, userId: message.from?.id, env }
             );
             return jsonResponse({ ok: true });
           }
@@ -2143,12 +2411,12 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
               savedLang === 'en'
                 ? `✅ Saved broadcast passcode cleared.${
                     envPasscode
-                      ? '\n\n⚠️ Note: <code>ADMIN_PASSCODE</code> is currently set in Cloudflare Secrets and takes priority until removed or updated there.'
+                      ? '\n\n⚠️ Note: <code>ADMIN_PASSCODE</code> is currently set in Server Secrets and takes priority until removed or updated there.'
                       : '\n\nYou can now set a fresh passcode directly from the website.'
                   }`
                 : `✅ کۆدی پێشووی ناردن سڕایەوە.${
                     envPasscode
-                      ? '\n\n⚠️ تێبینی: کۆدی <code>ADMIN_PASSCODE</code> لە Cloudflare Secrets دانراوە و ئەوە کار دەکات تا لەوێ نەیسڕیتەوە یان نەیگۆڕیت.'
+                      ? '\n\n⚠️ تێبینی: کۆدی <code>ADMIN_PASSCODE</code> لە Server Secrets دانراوە و ئەوە کار دەکات تا لەوێ نەیسڕیتەوە یان نەیگۆڕیت.'
                       : '\n\nئێستا دەتوانیت لە ناو وێبسایتەوە کۆدێکی نوێ دیاری بکەیت.'
                   }`,
           });
@@ -2172,8 +2440,8 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             chat_id: chatId,
             text:
               savedLang === 'en'
-                ? '❌ D1 database binding is not available.'
-                : '❌ بنکەی داتای D1 بەستراوە نییە.',
+                ? '❌ Server database store is not available.'
+                : '❌ بنکەی زانیاریی سێرڤەر بەردەست نییە.',
           });
           return jsonResponse({ ok: true });
         }
@@ -2191,12 +2459,12 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             savedLang === 'en'
               ? `✅ Broadcast passcode updated successfully.${
                   envPasscode
-                    ? '\n\n⚠️ Note: <code>ADMIN_PASSCODE</code> in Cloudflare environment variables overrides this until removed.'
+                    ? '\n\n⚠️ Note: <code>ADMIN_PASSCODE</code> in Server Secrets overrides this until removed.'
                     : ''
                 }`
               : `✅ کۆدی ناردن بە سەرکەوتوویی نوێ کرایەوە.${
                   envPasscode
-                    ? '\n\n⚠️ تێبینی: <code>ADMIN_PASSCODE</code> لە ڕێکخستنەکانی Cloudflare دانراوە و ئەو باڵادەستە تا لەوێ نەیگۆڕیت.'
+                    ? '\n\n⚠️ تێبینی: کۆدی <code>ADMIN_PASSCODE</code> لە Server Secrets دانراوە و ئەو باڵادەستە تا لەوێ نەیگۆڕیت.'
                     : ''
                 }`,
         });
@@ -2220,7 +2488,7 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
             `menu:${savedLang}`,
             null,
             FREE_EFFECT_IDS.FIRE,
-            { store, userId: message.from?.id }
+            { store, userId: message.from?.id, env }
           );
         }
         return jsonResponse({ ok: true });
@@ -2301,60 +2569,46 @@ export async function handleTelegramWebhookRequest(request, env = {}) {
   }
 }
 
-/**
- * Authenticated Webhook Registration Endpoint:
- * POST /api/telegram/setup
- * Requires Authorization: Bearer <TELEGRAM_WEBHOOK_SECRET> (or JSON body { secret })
- */
-export async function handleTelegramSetupRequest(request, env = {}) {
-  const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
-  if (!webhookSecret) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: 'TELEGRAM_WEBHOOK_SECRET must be set on the server before calling /api/telegram/setup.',
-      },
-      403
-    );
-  }
-
-  let body = {};
+export function validatePublicWebhookOrigin(rawUrl) {
+  const value = String(rawUrl || '').trim();
+  if (!value) return '';
   try {
-    body = await request.json();
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:') return '';
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host === '169.254.169.254'
+    ) {
+      return '';
+    }
+    return parsed.origin.replace(/\/+$/, '');
   } catch {
-    body = {};
+    return '';
   }
+}
 
-  const authHeader = request.headers.get('authorization') || '';
-  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
-    ? authHeader.slice(7).trim()
-    : '';
-  const providedSecret = bearerToken || String(body?.secret || '').trim();
+export function isPreviewAuthGatedOrigin(originUrl) {
+  const lower = String(originUrl || '').toLowerCase();
+  return (
+    !lower.startsWith('https://') ||
+    lower.includes('://localhost') ||
+    lower.includes('://127.0.0.1') ||
+    /\/\/ais-dev-[a-z0-9-]+\./i.test(lower)
+  );
+}
 
-  if (!providedSecret || !timingSafeEqualString(providedSecret, webhookSecret)) {
-    return jsonResponse({ ok: false, error: 'Invalid or missing setup secret.' }, 401);
-  }
-
-  const botToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
-  if (!botToken) {
-    return jsonResponse(
-      { ok: false, error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' },
-      500
-    );
-  }
-
-  const origin = resolveSiteOrigin(request, env);
-  const webhookUrl = `${origin}/api/telegram/webhook`;
-
-  const setWebhookRes = await callTelegramApi(botToken, 'setWebhook', {
-    url: webhookUrl,
-    secret_token: webhookSecret,
-    allowed_updates: ['message', 'callback_query', 'inline_query'],
-  });
-
+export async function syncTelegramBotCommandsAndMenu(botToken, origin, env = {}) {
   const publicCommands = [
     { command: 'start', description: 'دەستپێک و زمان / Start & Language' },
-    { command: 'list', description: 'لیستی بابەتەکان و سەردەمەکان / Topics & Eras' },
+    { command: 'list', description: 'لیستی بابەتەکان و پۆلێنەکان / Topics & Categories' },
     { command: 'random', description: 'بابەتێکی مێژوویی هەڕەمەکی / Random topic' },
     { command: 'latest', description: 'نوێترین بابەتەکان / Latest topics' },
     { command: 'saved', description: 'دڵخوازەکان / Saved bookmarks' },
@@ -2366,7 +2620,6 @@ export async function handleTelegramSetupRequest(request, env = {}) {
     commands: publicCommands,
   });
 
-  // Expose admin/owner commands only inside owner's private chat scope
   const ownerIds = getConfiguredOwnerIds(env);
   for (const ownerId of ownerIds) {
     const numOwner = Number(ownerId);
@@ -2383,7 +2636,7 @@ export async function handleTelegramSetupRequest(request, env = {}) {
   }
 
   let menuButtonConfigured = false;
-  if (/^https:\/\//i.test(origin)) {
+  if (/^https:\/\//i.test(origin) && !isPreviewAuthGatedOrigin(origin)) {
     const menuRes = await callTelegramApi(botToken, 'setChatMenuButton', {
       menu_button: {
         type: 'web_app',
@@ -2393,6 +2646,110 @@ export async function handleTelegramSetupRequest(request, env = {}) {
     }).catch(() => null);
     menuButtonConfigured = Boolean(menuRes?.ok);
   }
+
+  return {
+    commandsConfigured: Boolean(setCommandsRes?.ok),
+    menuButtonConfigured,
+  };
+}
+
+/**
+ * Authenticated Webhook Registration Endpoint:
+ * POST /api/telegram/setup
+ * Requires Authorization: Bearer <ADMIN_SESSION_TOKEN | TELEGRAM_WEBHOOK_SECRET> (or JSON body { secret })
+ */
+export async function handleTelegramSetupRequest(request, env = {}) {
+  if (!isSameOriginWriteAllowed(request)) {
+    return jsonResponse({ ok: false, error: 'Forbidden cross-origin request.' }, 403);
+  }
+
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    body = {};
+  }
+
+  const configuredWebhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  const bearerAuthorized = await verifyAdminBroadcastBearer(request, env);
+  const bodySecretValid = Boolean(
+    configuredWebhookSecret &&
+      typeof body?.secret === 'string' &&
+      body.secret.trim() &&
+      timingSafeEqualString(body.secret.trim(), configuredWebhookSecret)
+  );
+
+  if (!bearerAuthorized && !bodySecretValid) {
+    return jsonResponse(
+      { ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized setup request.' },
+      401
+    );
+  }
+
+  const botToken = cleanBotToken(env.TELEGRAM_BOT_TOKEN);
+  if (!botToken) {
+    return jsonResponse(
+      { ok: false, code: 'BOT_TOKEN_MISSING', error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' },
+      500
+    );
+  }
+
+  const customOriginRaw = typeof body?.publicOrigin === 'string' ? body.publicOrigin.trim() : '';
+  let origin = '';
+  if (customOriginRaw) {
+    origin = validatePublicWebhookOrigin(customOriginRaw);
+    if (!origin) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'INVALID_PUBLIC_ORIGIN',
+          error: 'Public site URL must be a valid external HTTPS URL (e.g. https://your-app.run.app).',
+        },
+        400
+      );
+    }
+  } else {
+    origin = resolveSiteOrigin(request, env);
+  }
+
+  if (isPreviewAuthGatedOrigin(origin)) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: 'PREVIEW_ORIGIN_NOT_PUBLIC',
+        origin,
+        error:
+          'This private preview URL cannot receive Telegram webhooks directly. Deploy the app to Cloud Run (or enter your public HTTPS URL) for 24/7 webhooks, or use Live Preview Polling for testing here.',
+      },
+      400
+    );
+  }
+
+  const webhookUrl = `${origin}/api/telegram/webhook`;
+
+  if (typeof env.STOP_POLLING === 'function') {
+    try {
+      env.STOP_POLLING();
+    } catch {
+      // ignore
+    }
+  }
+
+  const effectiveWebhookSecret = await resolveEffectiveWebhookSecret(env);
+  const setWebhookPayload = {
+    url: webhookUrl,
+    allowed_updates: ['message', 'callback_query', 'inline_query'],
+  };
+  if (effectiveWebhookSecret) {
+    setWebhookPayload.secret_token = effectiveWebhookSecret;
+  }
+
+  const setWebhookRes = await callTelegramApi(botToken, 'setWebhook', setWebhookPayload);
+  const { commandsConfigured, menuButtonConfigured } = await syncTelegramBotCommandsAndMenu(
+    botToken,
+    origin,
+    env
+  );
 
   if (!setWebhookRes?.ok) {
     return jsonResponse(
@@ -2408,47 +2765,80 @@ export async function handleTelegramSetupRequest(request, env = {}) {
   return jsonResponse({
     ok: true,
     webhookUrl,
-    commandsConfigured: Boolean(setCommandsRes?.ok),
+    webhookProtectedBySecret: Boolean(effectiveWebhookSecret),
+    commandsConfigured,
     menuButtonConfigured,
   });
 }
 
 /**
- * Authenticated Webhook Status Endpoint:
+ * Authenticated Webhook & Bot Status Endpoint:
  * GET /api/telegram/status
  */
 export async function handleTelegramStatusRequest(request, env = {}) {
-  const botToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
-  const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  const authorized = await verifyAdminBroadcastBearer(request, env);
+  if (!authorized) {
+    return jsonResponse({ ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized.' }, 401);
+  }
 
-  if (!webhookSecret) {
+  const botToken = cleanBotToken(env.TELEGRAM_BOT_TOKEN);
+  const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  const origin = resolveSiteOrigin(request, env);
+  const pollingActive =
+    typeof env.GET_POLLING_ACTIVE === 'function' ? Boolean(env.GET_POLLING_ACTIVE()) : false;
+  const storageEngine = String(env.TELEGRAM_STORAGE_ENGINE || 'memory');
+
+  if (!botToken) {
     return jsonResponse(
-      { ok: false, error: 'TELEGRAM_WEBHOOK_SECRET is not configured on the server.' },
-      403
+      {
+        ok: true,
+        botConfigured: false,
+        tokenValid: false,
+        tokenError: 'TELEGRAM_BOT_TOKEN is not configured.',
+        webhookSecretConfigured: Boolean(webhookSecret),
+        storageEngine,
+        pollingActive,
+        currentOrigin: origin,
+        isPreviewOrigin: isPreviewAuthGatedOrigin(origin),
+        bot: null,
+        webhook: null,
+      },
+      200
     );
   }
 
-  const authHeader = request.headers.get('authorization') || '';
-  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
-    ? authHeader.slice(7).trim()
-    : '';
-  if (!bearerToken || !timingSafeEqualString(bearerToken, webhookSecret)) {
-    return jsonResponse({ ok: false, error: 'Unauthorized.' }, 401);
-  }
+  const [meInfo, webhookInfo] = await Promise.all([
+    callTelegramApi(botToken, 'getMe', {}).catch(() => null),
+    callTelegramApi(botToken, 'getWebhookInfo', {}).catch(() => null),
+  ]);
 
-  if (!botToken) {
-    return jsonResponse({ ok: false, botConfigured: false }, 200);
-  }
+  const tokenValid = Boolean(meInfo?.ok && meInfo?.result);
+  const tokenError = tokenValid
+    ? ''
+    : String(meInfo?.description || webhookInfo?.description || 'Telegram rejected TELEGRAM_BOT_TOKEN.');
 
-  const info = await callTelegramApi(botToken, 'getWebhookInfo', {});
   return jsonResponse({
-    ok: Boolean(info?.ok),
+    ok: Boolean(webhookInfo?.ok || meInfo?.ok),
     botConfigured: true,
-    webhook: info?.result
+    tokenValid,
+    tokenError,
+    webhookSecretConfigured: Boolean(webhookSecret),
+    storageEngine,
+    pollingActive,
+    currentOrigin: origin,
+    isPreviewOrigin: isPreviewAuthGatedOrigin(origin),
+    bot: meInfo?.result
       ? {
-          url: info.result.url || '',
-          pendingUpdateCount: info.result.pending_update_count || 0,
-          lastErrorMessage: info.result.last_error_message || '',
+          id: meInfo.result.id,
+          username: meInfo.result.username || '',
+          firstName: meInfo.result.first_name || '',
+        }
+      : null,
+    webhook: webhookInfo?.result
+      ? {
+          url: webhookInfo.result.url || '',
+          pendingUpdateCount: webhookInfo.result.pending_update_count || 0,
+          lastErrorMessage: webhookInfo.result.last_error_message || '',
         }
       : null,
   });
@@ -2545,7 +2935,7 @@ async function createAdminBearerToken(env = {}) {
   return `${payloadB64}.${toBase64Url(new Uint8Array(sig))}`;
 }
 
-async function verifyAdminBroadcastBearer(request, env = {}) {
+export async function verifyAdminBroadcastBearer(request, env = {}) {
   const authHeader = request.headers.get('authorization') || '';
   const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) return false;
@@ -2553,6 +2943,16 @@ async function verifyAdminBroadcastBearer(request, env = {}) {
   const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
   if (webhookSecret && timingSafeEqualString(token, webhookSecret)) {
     return true;
+  }
+
+  // Accept verified Firebase Admin Google ID tokens when supplied
+  if (typeof env.VERIFY_FIREBASE_ADMIN_TOKEN === 'function') {
+    try {
+      const firebaseVerified = await env.VERIFY_FIREBASE_ADMIN_TOKEN(token);
+      if (firebaseVerified) return true;
+    } catch {
+      // fall through to HMAC broadcast token verification
+    }
   }
 
   const parts = token.split('.');
@@ -2583,13 +2983,10 @@ async function verifyAdminBroadcastBearer(request, env = {}) {
 }
 
 function getTelegramStoreFromEnv(env = {}) {
-  return (
-    env.TELEGRAM_STORE ||
-    createTelegramD1Store(env.DB || env.TELEGRAM_DB || env.D1_DB)
-  );
+  return env.TELEGRAM_STORE || null;
 }
 
-function isSameOriginWriteAllowed(request) {
+export function isSameOriginWriteAllowed(request) {
   const originHeader = request.headers.get('origin');
   if (!originHeader) return true;
   try {
@@ -2608,6 +3005,41 @@ function normalizePasscodeDigits(value) {
     .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
 }
 
+const broadcastAuthFailureMap = new Map();
+const BROADCAST_AUTH_WINDOW_MS = 15 * 60 * 1000;
+const BROADCAST_AUTH_MAX_FAILURES = 8;
+
+function getClientThrottleKey(request) {
+  const forwarded = String(request.headers.get('x-forwarded-for') || '')
+    .split(',')[0]
+    .trim();
+  const realIp = String(request.headers.get('x-real-ip') || '').trim();
+  return forwarded || realIp || 'local-client';
+}
+
+function isBroadcastAuthRateLimited(clientKey) {
+  const entry = broadcastAuthFailureMap.get(clientKey);
+  if (!entry) return false;
+  if (entry.resetAt <= Date.now()) {
+    broadcastAuthFailureMap.delete(clientKey);
+    return false;
+  }
+  return entry.count >= BROADCAST_AUTH_MAX_FAILURES;
+}
+
+function recordBroadcastAuthFailure(clientKey) {
+  const now = Date.now();
+  if (broadcastAuthFailureMap.size > 2000) {
+    broadcastAuthFailureMap.clear();
+  }
+  const entry = broadcastAuthFailureMap.get(clientKey);
+  if (!entry || entry.resetAt <= now) {
+    broadcastAuthFailureMap.set(clientKey, { count: 1, resetAt: now + BROADCAST_AUTH_WINDOW_MS });
+  } else {
+    entry.count += 1;
+  }
+}
+
 /**
  * Admin Broadcast Auth Status & Passcode Verification/Claim/Reset:
  * GET  /api/telegram/broadcast-auth
@@ -2621,7 +3053,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
   const store = getTelegramStoreFromEnv(env);
   const envPasscode = getEnvAdminPasscode(env);
   const normalizedEnvPasscode = normalizePasscodeDigits(envPasscode);
-  const botConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || '').trim());
+  const botConfigured = Boolean(cleanBotToken(env.TELEGRAM_BOT_TOKEN));
 
   if (request.method === 'GET') {
     const claimedRecord = await store?.getAdminPasscodeRecord?.().catch(() => null);
@@ -2636,6 +3068,18 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
 
   if (request.method !== 'POST') {
     return jsonResponse({ ok: false, error: 'Method not allowed.' }, 405);
+  }
+
+  const clientKey = getClientThrottleKey(request);
+  if (isBroadcastAuthRateLimited(clientKey)) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: 'Too many failed authentication attempts. Please wait 15 minutes and try again.',
+      },
+      429
+    );
   }
 
   let body = {};
@@ -2664,7 +3108,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
           ok: false,
           code: 'ENV_PASSCODE_LOCKED',
           error:
-            'ADMIN_PASSCODE is set in Cloudflare environment variables. Update or remove ADMIN_PASSCODE in Cloudflare Settings.',
+            'ADMIN_PASSCODE is set in Server Secrets. Update or remove ADMIN_PASSCODE in Settings > Secrets.',
         },
         409
       );
@@ -2675,7 +3119,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
         {
           ok: false,
           code: 'STORE_UNAVAILABLE',
-          error: 'Cloudflare D1 binding (DB) is required to reset the passcode.',
+          error: 'Server database store is required to reset the passcode.',
         },
         500
       );
@@ -2683,7 +3127,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
 
     const recoverySecret =
       typeof body?.recoverySecret === 'string' ? body.recoverySecret.trim() : '';
-    const botTokenSecret = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+    const botTokenSecret = cleanBotToken(env.TELEGRAM_BOT_TOKEN);
     const webhookSecret = String(env.TELEGRAM_WEBHOOK_SECRET || '').trim();
 
     const recoveryValid = Boolean(
@@ -2693,6 +3137,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
     );
 
     if (!recoveryValid) {
+      recordBroadcastAuthFailure(clientKey);
       return jsonResponse(
         {
           ok: false,
@@ -2703,6 +3148,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
       );
     }
 
+    broadcastAuthFailureMap.delete(clientKey);
     const saltBytes = new Uint8Array(16);
     crypto.getRandomValues(saltBytes);
     const saltHex = toHex(saltBytes);
@@ -2717,11 +3163,13 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
       timingSafeEqualString(rawPasscode, envPasscode) ||
       timingSafeEqualString(normalizedPasscode, normalizedEnvPasscode);
     if (!matchesEnv) {
+      recordBroadcastAuthFailure(clientKey);
       return jsonResponse(
         { ok: false, code: 'INVALID_PASSCODE', mode: 'env', error: 'Invalid admin passcode.' },
         401
       );
     }
+    broadcastAuthFailureMap.delete(clientKey);
     const token = await createAdminBearerToken(env);
     return jsonResponse({ ok: true, mode: 'env', token });
   }
@@ -2731,7 +3179,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
       {
         ok: false,
         code: 'STORE_UNAVAILABLE',
-        error: 'Cloudflare D1 binding (DB) or ADMIN_PASSCODE is required.',
+        error: 'Server database store or ADMIN_PASSCODE is required.',
       },
       500
     );
@@ -2749,6 +3197,18 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
         409
       );
     }
+    const bearerAuthorizedForClaim = await verifyAdminBroadcastBearer(request, env);
+    if (!bearerAuthorizedForClaim) {
+      recordBroadcastAuthFailure(clientKey);
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'UNAUTHORIZED',
+          error: 'Sign in with your administrator Google account before claiming a broadcast passcode.',
+        },
+        401
+      );
+    }
     const saltBytes = new Uint8Array(16);
     crypto.getRandomValues(saltBytes);
     const saltHex = toHex(saltBytes);
@@ -2764,6 +3224,7 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
         409
       );
     }
+    broadcastAuthFailureMap.delete(clientKey);
     const token = await createAdminBearerToken(env);
     return jsonResponse({ ok: true, mode: 'claimed', token });
   }
@@ -2775,12 +3236,14 @@ export async function handleTelegramBroadcastAuthRequest(request, env = {}) {
     validHash = timingSafeEqualString(normalizedHash, existingRecord.passcodeHash);
   }
   if (!validHash) {
+    recordBroadcastAuthFailure(clientKey);
     return jsonResponse(
       { ok: false, code: 'INVALID_PASSCODE', mode: 'claimed', error: 'Invalid admin passcode.' },
       401
     );
   }
 
+  broadcastAuthFailureMap.delete(clientKey);
   const token = await createAdminBearerToken(env);
   return jsonResponse({ ok: true, mode: 'claimed', token });
 }
@@ -2811,16 +3274,9 @@ function buildNewTopicBroadcastPayload(
       ? '🆕 <b>New Historical Topic Published!</b>'
       : '🆕 <b>بابەتێکی مێژوویی نوێ زیادکرا!</b>';
 
-  let descLine = '';
-  if (fact.desc && fact.desc !== summary) {
-    const cleanDesc = fact.desc.length > 170 ? `${fact.desc.slice(0, 167)}...` : fact.desc;
-    descLine = `<i>${escapeTelegramHtml(cleanDesc)}</i>`;
-  }
-
   const buildBody = (rawSummary) => {
     const lines = [badge, '', `📌 <b>${escapeTelegramHtml(fact.name)}</b>`];
     if (metaLine) lines.push(metaLine);
-    if (descLine) lines.push(descLine);
     if (rawSummary) {
       const expandable = !hasValidImageUrl && rawSummary.length > 250;
       lines.push('', richBlockquote(escapeTelegramHtml(rawSummary), expandable));
@@ -2834,10 +3290,17 @@ function buildNewTopicBroadcastPayload(
 
   let trimmedSummary = summary || '';
   let text = buildBody(trimmedSummary);
-  if (hasValidImageUrl && text.length > 980 && trimmedSummary.length > 80) {
-    const excess = text.length - 960;
-    trimmedSummary = `${trimmedSummary.slice(0, Math.max(60, trimmedSummary.length - excess))}...`;
-    text = buildBody(trimmedSummary);
+  if (hasValidImageUrl) {
+    for (let guard = 0; guard < 5 && text.length > 1005 && trimmedSummary.length > 30; guard++) {
+      const excess = text.length - 980;
+      const nextLen = Math.max(25, trimmedSummary.length - Math.max(20, excess));
+      trimmedSummary = `${trimmedSummary.slice(0, nextLen).trim()}...`;
+      text = buildBody(trimmedSummary);
+    }
+    if (text.length > 1018) {
+      trimmedSummary = '';
+      text = buildBody('');
+    }
   }
 
   const safeCatId = String(resolvedCategoryId || 'all').slice(0, 26);
@@ -2944,7 +3407,7 @@ export async function handleTelegramBroadcastTopicRequest(request, env = {}) {
       return jsonResponse({ ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized broadcast request.' }, 401);
     }
 
-    const botToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+    const botToken = cleanBotToken(env.TELEGRAM_BOT_TOKEN);
     if (!botToken) {
       return jsonResponse(
         { ok: false, code: 'BOT_TOKEN_MISSING', error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' },
@@ -2972,7 +3435,7 @@ export async function handleTelegramBroadcastTopicRequest(request, env = {}) {
     const store = getTelegramStoreFromEnv(env);
     if (!store?.getBroadcastRecipients) {
       return jsonResponse(
-        { ok: false, code: 'STORE_UNAVAILABLE', error: 'Telegram D1 store is not bound (DB).' },
+        { ok: false, code: 'STORE_UNAVAILABLE', error: 'Telegram database store is not available.' },
         500
       );
     }
@@ -3063,75 +3526,86 @@ export async function handleTelegramBroadcastTopicRequest(request, env = {}) {
     let sentGroups = 0;
     let failed = 0;
 
-    const BATCH_SIZE = 20;
-    for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
-      const batch = recipients.slice(i, i + BATCH_SIZE);
-      await Promise.all(
-        batch.map(async (recipient) => {
-          const userLang = recipient.language === 'en' ? 'en' : 'ckb';
-          let chosenFact = null;
-          let chosenLang = userLang;
-          let chosenCategoryId = 'all';
-          if (userLang === primaryLang && primaryFact) {
-            chosenFact = primaryFact;
-            chosenLang = primaryLang;
-            chosenCategoryId = primaryCategoryId;
-          } else if (userLang === secondaryLang && secondaryFact) {
-            chosenFact = secondaryFact;
-            chosenLang = secondaryLang;
-            chosenCategoryId = secondaryCategoryId;
-          } else if (primaryFact) {
-            chosenFact = primaryFact;
-            chosenLang = primaryLang;
-            chosenCategoryId = primaryCategoryId;
-          } else {
-            chosenFact = secondaryFact;
-            chosenLang = secondaryLang;
-            chosenCategoryId = secondaryCategoryId;
-          }
+    const deliverToRecipient = async (recipient) => {
+      const userLang = recipient.language === 'en' ? 'en' : 'ckb';
+      let chosenFact = null;
+      let chosenLang = userLang;
+      let chosenCategoryId = 'all';
+      if (userLang === primaryLang && primaryFact) {
+        chosenFact = primaryFact;
+        chosenLang = primaryLang;
+        chosenCategoryId = primaryCategoryId;
+      } else if (userLang === secondaryLang && secondaryFact) {
+        chosenFact = secondaryFact;
+        chosenLang = secondaryLang;
+        chosenCategoryId = secondaryCategoryId;
+      } else if (primaryFact) {
+        chosenFact = primaryFact;
+        chosenLang = primaryLang;
+        chosenCategoryId = primaryCategoryId;
+      } else {
+        chosenFact = secondaryFact;
+        chosenLang = secondaryLang;
+        chosenCategoryId = secondaryCategoryId;
+      }
 
-          const built = buildNewTopicBroadcastPayload(
-            chosenFact,
-            chosenLang,
-            origin,
-            recipient,
-            broadcastKind,
-            chosenCategoryId
-          );
-          let res = await callTelegramApi(botToken, built.method, built.payload);
-
-          // If photo URL failed to fetch by Telegram, gracefully fall back to text RichMessage
-          if (!res?.ok && built.method === 'sendPhoto') {
-            res = await callTelegramApi(botToken, 'sendMessage', {
-              chat_id: recipient.chatId,
-              text: built.fallbackText,
-              parse_mode: 'HTML',
-              disable_web_page_preview: false,
-              reply_markup: { inline_keyboard: built.inlineKeyboard },
-              ...built.effectOptions,
-            });
-          }
-
-          if (res?.ok) {
-            if (recipient.isGroup || Number(recipient.chatId) < 0) {
-              sentGroups += 1;
-            } else {
-              sentUsers += 1;
-            }
-          } else {
-            failed += 1;
-            const errDesc = String(res?.description || '');
-            const isBlockedOrGone =
-              res?.error_code === 403 ||
-              /bot was blocked|user is deactivated|chat not found|kicked|forbidden/i.test(errDesc);
-            if (isBlockedOrGone && store?.markChatBlocked) {
-              await store.markChatBlocked(recipient.chatId).catch(() => {});
-            }
-          }
-        })
+      const built = buildNewTopicBroadcastPayload(
+        chosenFact,
+        chosenLang,
+        origin,
+        recipient,
+        broadcastKind,
+        chosenCategoryId
       );
+      let res =
+        built.method === 'sendPhoto'
+          ? await sendWatermarkedPhotoToChat(botToken, built.payload, env)
+          : await callTelegramApi(botToken, built.method, built.payload);
 
-      if (i + BATCH_SIZE < recipients.length) {
+      // If photo upload/URL failed, gracefully fall back to text RichMessage
+      if (!res?.ok && built.method === 'sendPhoto') {
+        res = await callTelegramApi(botToken, 'sendMessage', {
+          chat_id: recipient.chatId,
+          text: built.fallbackText,
+          parse_mode: 'HTML',
+          disable_web_page_preview: false,
+          reply_markup: { inline_keyboard: built.inlineKeyboard },
+          ...built.effectOptions,
+        });
+      }
+
+      if (res?.ok) {
+        if (recipient.isGroup || Number(recipient.chatId) < 0) {
+          sentGroups += 1;
+        } else {
+          sentUsers += 1;
+        }
+      } else {
+        failed += 1;
+        const errDesc = String(res?.description || '');
+        const isBlockedOrGone =
+          res?.error_code === 403 ||
+          /bot was blocked|user is deactivated|chat not found|kicked|forbidden/i.test(errDesc);
+        if (isBlockedOrGone && store?.markChatBlocked) {
+          await store.markChatBlocked(recipient.chatId).catch(() => {});
+        }
+      }
+    };
+
+    // Prime watermarked Telegram file_id on the first recipient so subsequent batches reuse it instantaneously
+    const hasBroadcastPhoto = Boolean(primaryFact?.imageUrl || secondaryFact?.imageUrl);
+    let remainingRecipients = recipients;
+    if (hasBroadcastPhoto && recipients.length > 1) {
+      await deliverToRecipient(recipients[0]);
+      remainingRecipients = recipients.slice(1);
+    }
+
+    const BATCH_SIZE = 20;
+    for (let i = 0; i < remainingRecipients.length; i += BATCH_SIZE) {
+      const batch = remainingRecipients.slice(i, i + BATCH_SIZE);
+      await Promise.all(batch.map(deliverToRecipient));
+
+      if (i + BATCH_SIZE < remainingRecipients.length) {
         await new Promise((resolve) => setTimeout(resolve, 60));
       }
     }

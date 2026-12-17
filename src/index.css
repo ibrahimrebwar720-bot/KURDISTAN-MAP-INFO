@@ -367,6 +367,119 @@ img,
   display: none !important;
 }
 
+/* Clear Transparent Frosted Glass Navigation & Header Bars (شەفاف) */
+.clear-glass-nav,
+.clear-glass-header,
+.clear-glass-pill {
+  backdrop-filter: blur(18px) saturate(155%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(155%) !important;
+}
+
+.clear-glass-nav {
+  background: rgba(10, 14, 24, 0.28) !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+.clear-glass-header {
+  background: rgba(10, 14, 24, 0.28) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2), inset 0 -1px 0 rgba(255, 255, 255, 0.1) !important;
+}
+
+.clear-glass-pill {
+  background: rgba(10, 14, 24, 0.24) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+[data-color-mode="light"] .clear-glass-nav:not(.preserve-contrast) {
+  background: rgba(255, 255, 255, 0.44) !important;
+  border-top: 1px solid rgba(15, 23, 42, 0.12) !important;
+  box-shadow: 0 -6px 22px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72) !important;
+  color: #0f172a !important;
+}
+
+[data-color-mode="light"] .clear-glass-header:not(.preserve-contrast) {
+  background: rgba(255, 255, 255, 0.46) !important;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.12) !important;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08), inset 0 -1px 0 rgba(255, 255, 255, 0.65) !important;
+  color: #0f172a !important;
+}
+
+[data-color-mode="light"] .clear-glass-pill:not(.preserve-contrast) {
+  background: rgba(255, 255, 255, 0.48) !important;
+  border: 1px solid rgba(15, 23, 42, 0.14) !important;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.7) !important;
+  color: #0f172a !important;
+}
+
+/* iOS 26 Liquid Glass Map Point Bubble (لێکوید گلاس - ناڕوون و شەفاف بۆ خوێندنەوەی ڕوون) */
+.map-glass-bubble {
+  background: linear-gradient(
+    145deg,
+    rgba(16, 21, 34, 0.78) 0%,
+    rgba(9, 12, 22, 0.84) 50%,
+    rgba(5, 8, 15, 0.9) 100%
+  );
+  backdrop-filter: blur(42px) saturate(185%) brightness(0.9);
+  -webkit-backdrop-filter: blur(42px) saturate(185%) brightness(0.9);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    0 26px 56px rgba(0, 0, 0, 0.62),
+    0 0 32px rgba(251, 191, 36, 0.14),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.5),
+    inset 0 -1px 1px rgba(251, 191, 36, 0.25),
+    inset 1px 0 0 rgba(255, 255, 255, 0.14);
+}
+
+.map-glass-btn-gold {
+  background: linear-gradient(
+    135deg,
+    rgba(251, 191, 36, 0.44) 0%,
+    rgba(245, 158, 11, 0.28) 100%
+  );
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border: 1px solid rgba(253, 224, 71, 0.58);
+  box-shadow:
+    0 6px 18px rgba(245, 158, 11, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.54),
+    inset 0 -1px 0 rgba(245, 158, 11, 0.28);
+}
+
+.map-glass-btn-gold:hover {
+  background: linear-gradient(
+    135deg,
+    rgba(251, 191, 36, 0.58) 0%,
+    rgba(245, 158, 11, 0.4) 100%
+  );
+  border-color: rgba(253, 224, 71, 0.82);
+}
+
+.map-glass-btn-crystal {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.1) 100%
+  );
+  backdrop-filter: blur(18px) saturate(175%);
+  -webkit-backdrop-filter: blur(18px) saturate(175%);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
+
+.map-glass-btn-crystal:hover {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.3) 0%,
+    rgba(251, 191, 36, 0.18) 100%
+  );
+  border-color: rgba(253, 224, 71, 0.5);
+}
+
 /* 3. Warm Solid Architectural Panels & Modals */
 .liquid-glass-panel,
 .glass-panel {
@@ -1343,30 +1456,130 @@ button:active:not(:disabled), [role="button"]:active:not(:disabled), .interactiv
   will-change: transform;
 }
 
-/* Subtle GPU-composited light sheen for the Telegram invite card */
-@keyframes telegramCardSheen {
-  0%, 72% {
-    transform: translateX(-140%) skewX(-20deg);
-    opacity: 0;
+/* 19. Kurdish Animated Thank-You Card Motion (سوپاسنامەی جوڵاوی کوردانە) */
+@keyframes kurdSunSpin {
+  0% {
+    transform: rotate(0deg) scale(1);
   }
-  80% {
-    opacity: 0.55;
+  50% {
+    transform: rotate(180deg) scale(1.06);
   }
-  92%, 100% {
-    transform: translateX(260%) skewX(-20deg);
-    opacity: 0;
+  100% {
+    transform: rotate(360deg) scale(1);
   }
 }
 
-.telegram-sheen-sweep {
-  animation: telegramCardSheen 6.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+@keyframes kurdHaloPulse {
+  0%, 100% {
+    transform: scale(0.92);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 0.85;
+  }
+}
+
+@keyframes kurdCardReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 26px, 0) scale(0.92);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -4px, 0) scale(1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes kurdTextRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kurdFloatMote {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.5) rotate(0deg);
+  }
+  20% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--mote-dx, 14px), -140px, 0) scale(1.1) rotate(140deg);
+  }
+}
+
+@keyframes kurdCheckStroke {
+  0% {
+    stroke-dashoffset: 48;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.kurd-sun-spin {
+  animation: kurdSunSpin 18s linear infinite;
+  will-change: transform;
+}
+
+.kurd-halo-pulse {
+  animation: kurdHaloPulse 3s ease-in-out infinite;
   will-change: transform, opacity;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .telegram-sheen-sweep {
-    animation: none;
-    opacity: 0;
-  }
+.kurd-thankyou-card {
+  animation: kurdCardReveal 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
 }
 
+.kurd-text-rise-1 {
+  animation: kurdTextRise 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
+}
+
+.kurd-text-rise-2 {
+  animation: kurdTextRise 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.22s both;
+}
+
+.kurd-text-rise-3 {
+  animation: kurdTextRise 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.32s both;
+}
+
+.kurd-float-mote {
+  animation: kurdFloatMote var(--mote-dur, 4.2s) ease-in-out var(--mote-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.kurd-check-path {
+  stroke-dasharray: 48;
+  stroke-dashoffset: 48;
+  animation: kurdCheckStroke 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.2s forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kurd-sun-spin,
+  .kurd-halo-pulse,
+  .kurd-float-mote {
+    animation: none !important;
+  }
+  .kurd-thankyou-card,
+  .kurd-text-rise-1,
+  .kurd-text-rise-2,
+  .kurd-text-rise-3 {
+    animation-duration: 0.01ms !important;
+  }
+}

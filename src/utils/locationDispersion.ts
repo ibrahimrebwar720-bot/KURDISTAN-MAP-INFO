@@ -8,8 +8,14 @@ import {
   isPointInKurdistanPolygon,
   matchFactToProvince,
 } from '../data/kurdishProvincesData';
+import {
+  KurdishDistrictItem,
+  getDistrictById,
+  resolveDistrictForLocation,
+} from '../data/kurdishDistrictsData';
 
 export const DEFAULT_OVERLAP_THRESHOLD_DEG = 0.045; // ~5 km on map
+export const LOCAL_DISTRICT_MIN_SEP_DEG = 0.012; // ~1.3 km inside a specific Qaza / Nahiya
 const LNG_SCALE = Math.cos((37 * Math.PI) / 180); // Aspect-ratio scaling for Kurdistan (~37°N)
 
 export function coordDistanceDeg(
@@ -220,14 +226,91 @@ export function findDispersedPointInProvince(
 }
 
 /**
- * Disperses points in a Vogel/sunflower spiral around an anchor (used for outside-Kurdistan locations).
+ * Finds the best non-overlapping coordinate tightly scoped inside a district / sub-district (قەزا و ناحیە),
+ * keeping multiple entries on the same town (e.g. Amêdî) grouped right inside that district rather than
+ * scattering across the entire province.
+ */
+export function findDispersedPointInDistrict(
+  district: KurdishDistrictItem,
+  parentProvince: ProvinceItem | null | undefined,
+  occupiedPoints: Array<{ lat: number; lng: number }>,
+  seedOffset = 0
+): { lat: number; lng: number } {
+  const safeLat = district.lat;
+  const safeLng = district.lng;
+  const targetRadius = Math.max(0.032, district.radiusDeg || 0.055);
+  const resolvedProv = parentProvince || getProvinceById(district.provinceId) || null;
+
+  // Include the exact district center first when seedOffset === 0 and not yet occupied
+  const centerOccupied = occupiedPoints.some(
+    (p) => coordDistanceDeg(safeLat, safeLng, p.lat, p.lng) < LOCAL_DISTRICT_MIN_SEP_DEG
+  );
+  if (!centerOccupied && seedOffset === 0) {
+    return { lat: roundCoord(safeLat), lng: roundCoord(safeLng) };
+  }
+
+  const goldenAngle = 2.399963229728653;
+  const candidates: Array<{ lat: number; lng: number }> = [];
+  const totalRings = 110;
+
+  for (let i = 1; i <= totalRings; i++) {
+    // Tight inner spiral first (~0.01° to targetRadius), gently expanding slightly if densely packed
+    const frac = i / totalRings;
+    const r = 0.01 + targetRadius * 1.15 * Math.sqrt(frac);
+    const theta = (i + Math.abs(seedOffset)) * goldenAngle;
+    const cLat = safeLat + r * Math.sin(theta);
+    const cLng = safeLng + (r / LNG_SCALE) * Math.cos(theta);
+    if (resolvedProv && !isPointInProvince(cLat, cLng, resolvedProv)) {
+      continue;
+    }
+    candidates.push({ lat: cLat, lng: cLng });
+  }
+
+  if (candidates.length === 0) {
+    return { lat: roundCoord(safeLat), lng: roundCoord(safeLng) };
+  }
+
+  if (occupiedPoints.length === 0) {
+    const pick = candidates[Math.abs(seedOffset) % Math.min(8, candidates.length)];
+    return { lat: roundCoord(pick.lat), lng: roundCoord(pick.lng) };
+  }
+
+  const nearbyOccupied = occupiedPoints.filter(
+    (p) => Math.abs(p.lat - safeLat) <= 0.35 && Math.abs(p.lng - safeLng) <= 0.35
+  );
+  const checkPoints = nearbyOccupied.length > 0 ? nearbyOccupied : occupiedPoints;
+
+  let best = candidates[0];
+  let bestScore = -Infinity;
+  for (const cand of candidates) {
+    let minDist = Infinity;
+    for (const p of checkPoints) {
+      const d = coordDistanceDeg(cand.lat, cand.lng, p.lat, p.lng);
+      if (d < minDist) minDist = d;
+    }
+    const distFromDistrict = coordDistanceDeg(cand.lat, cand.lng, safeLat, safeLng);
+    // Prioritize clear visual separation (~0.018°) while hugging close to the district center
+    const score = Math.min(minDist, 0.022) * 5 - distFromDistrict * 0.45;
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  return { lat: roundCoord(best.lat), lng: roundCoord(best.lng) };
+}
+
+/**
+ * Disperses points in a Vogel/sunflower spiral around an anchor (used for outside-Kurdistan or exact town anchors).
  */
 export function findDispersedPointAroundAnchor(
   anchorLat: number,
   anchorLng: number,
   occupiedPoints: Array<{ lat: number; lng: number }>,
   seedOffset = 0,
-  avoidKurdistanInterior = true
+  avoidKurdistanInterior = true,
+  maxRadiusDeg = 0.28,
+  constrainProvince?: ProvinceItem | null
 ): { lat: number; lng: number } {
   const safeLat = isValidCoord(anchorLat, anchorLng) ? anchorLat : 33.3152;
   const safeLng = isValidCoord(anchorLat, anchorLng) ? anchorLng : 44.3661;
@@ -236,14 +319,17 @@ export function findDispersedPointAroundAnchor(
   const goldenAngle = 2.399963229728653;
   const candidates: Array<{ lat: number; lng: number }> = [];
   const totalRings = 120;
-  const maxRadius = 0.28;
+  const minR = maxRadiusDeg <= 0.08 ? 0.01 : 0.05;
 
   for (let i = 1; i <= totalRings; i++) {
-    const r = 0.05 + maxRadius * Math.sqrt(i / totalRings);
+    const r = minR + maxRadiusDeg * Math.sqrt(i / totalRings);
     const theta = (i + seedOffset) * goldenAngle;
     const cLat = safeLat + r * Math.sin(theta);
     const cLng = safeLng + (r / LNG_SCALE) * Math.cos(theta);
     if (avoidKurdistanInterior && !anchorInKurdistan && isPointInKurdistanPolygon(cLat, cLng)) {
+      continue;
+    }
+    if (constrainProvince && !isPointInProvince(cLat, cLng, constrainProvince)) {
       continue;
     }
     candidates.push({ lat: cLat, lng: cLng });
@@ -251,8 +337,8 @@ export function findDispersedPointAroundAnchor(
 
   if (candidates.length === 0) {
     return {
-      lat: roundCoord(safeLat + 0.055),
-      lng: roundCoord(safeLng + 0.055),
+      lat: roundCoord(safeLat + minR),
+      lng: roundCoord(safeLng + minR),
     };
   }
 
@@ -262,6 +348,7 @@ export function findDispersedPointAroundAnchor(
 
   let best = candidates[0];
   let bestScore = -Infinity;
+  const capDist = maxRadiusDeg <= 0.08 ? 0.025 : 0.14;
   for (const cand of candidates) {
     let minDist = Infinity;
     for (const p of occupiedPoints) {
@@ -270,7 +357,7 @@ export function findDispersedPointAroundAnchor(
     }
     // Favor minimum distance while keeping reasonably close to original city anchor
     const distFromAnchor = coordDistanceDeg(cand.lat, cand.lng, safeLat, safeLng);
-    const score = Math.min(minDist, 0.14) * 2 - distFromAnchor * 0.25;
+    const score = Math.min(minDist, capDist) * 2 - distFromAnchor * 0.25;
     if (score > bestScore) {
       bestScore = score;
       best = cand;
@@ -340,17 +427,20 @@ export interface DisperseSingleResult {
   lng: number;
   dispersed: boolean;
   province?: ProvinceItem | null;
+  district?: KurdishDistrictItem | null;
 }
 
 /**
  * Ensures a newly entered or edited fact coordinate does not overlap any existing fact.
- * If an overlap exists (or `forceDisperse` is true), scatters the point cleanly inside the
- * fact's Kurdistan province boundary (or around its anchor outside Kurdistan).
+ * When a district/sub-district (قەزا و ناحیە) is chosen or detected—or when `keepNearCoords` is set
+ * from a search/map click—disperses strictly inside that district/local neighborhood instead of
+ * scattering across the whole province.
  */
 export function resolveNonOverlappingCoords(params: {
   lat: number;
   lng: number;
   provinceId?: string;
+  districtId?: string;
   regionName?: string;
   name?: string;
   desc?: string;
@@ -358,18 +448,21 @@ export function resolveNonOverlappingCoords(params: {
   excludeFactId?: number;
   minSeparationDeg?: number;
   forceDisperse?: boolean;
+  keepNearCoords?: boolean;
 }): DisperseSingleResult {
   const {
     lat,
     lng,
     provinceId,
+    districtId,
     regionName,
     name,
     desc,
     allFacts,
     excludeFactId,
-    minSeparationDeg = DEFAULT_OVERLAP_THRESHOLD_DEG,
+    minSeparationDeg,
     forceDisperse = false,
+    keepNearCoords = false,
   } = params;
 
   const prov = resolveKurdistanProvinceForFact({
@@ -382,6 +475,20 @@ export function resolveNonOverlappingCoords(params: {
     region: regionName?.trim() || undefined,
   });
 
+  const district =
+    (districtId?.trim() ? getDistrictById(districtId.trim()) : undefined) ||
+    resolveDistrictForLocation({
+      districtId: districtId?.trim() || undefined,
+      provinceId: prov?.id || provinceId?.trim() || undefined,
+      lat,
+      lng,
+      textFields: [desc, name, regionName],
+    }) ||
+    null;
+
+  const effectiveMinSep =
+    minSeparationDeg ?? (district || keepNearCoords ? LOCAL_DISTRICT_MIN_SEP_DEG : DEFAULT_OVERLAP_THRESHOLD_DEG);
+
   const occupied = allFacts
     .filter((f) => (excludeFactId === undefined || f.id !== excludeFactId) && isValidCoord(f.lat, f.lng))
     .map((f) => ({ lat: f.lat, lng: f.lng }));
@@ -389,7 +496,7 @@ export function resolveNonOverlappingCoords(params: {
   const needsDisperse =
     forceDisperse ||
     !isValidCoord(lat, lng) ||
-    hasNearbyFactOverlap(lat, lng, occupied, undefined, minSeparationDeg);
+    hasNearbyFactOverlap(lat, lng, occupied, undefined, effectiveMinSep);
 
   if (!needsDisperse) {
     return {
@@ -397,10 +504,43 @@ export function resolveNonOverlappingCoords(params: {
       lng: roundCoord(lng),
       dispersed: false,
       province: prov,
+      district,
     };
   }
 
   const seed = Math.abs(Math.round((excludeFactId || Date.now()) % 997));
+
+  if (district) {
+    const parentProv = prov || getProvinceById(district.provinceId) || null;
+    const nextPt = findDispersedPointInDistrict(district, parentProv, occupied, seed || 1);
+    return {
+      lat: nextPt.lat,
+      lng: nextPt.lng,
+      dispersed: true,
+      province: parentProv,
+      district,
+    };
+  }
+
+  if (keepNearCoords && isValidCoord(lat, lng)) {
+    const nextPt = findDispersedPointAroundAnchor(
+      lat,
+      lng,
+      occupied,
+      seed || 1,
+      !prov,
+      0.055,
+      prov
+    );
+    return {
+      lat: nextPt.lat,
+      lng: nextPt.lng,
+      dispersed: true,
+      province: prov,
+      district: null,
+    };
+  }
+
   if (prov) {
     const nextPt = findDispersedPointInProvince(prov, occupied, seed);
     return {
@@ -408,6 +548,7 @@ export function resolveNonOverlappingCoords(params: {
       lng: nextPt.lng,
       dispersed: true,
       province: prov,
+      district: null,
     };
   }
 
@@ -417,6 +558,7 @@ export function resolveNonOverlappingCoords(params: {
     lng: nextPt.lng,
     dispersed: true,
     province: null,
+    district: null,
   };
 }
 
@@ -479,8 +621,17 @@ export function analyzeOverlappingFactLocations(
     const prov = resolveKurdistanProvinceForFact(fact);
     const matchedAny = matchFactToProvince(fact, 'ckb');
     const matchedEn = matchFactToProvince(fact, 'en');
+    const district = resolveDistrictForLocation({
+      districtId: fact.districtId,
+      provinceId: prov?.id || fact.provinceId,
+      lat: fact.lat,
+      lng: fact.lng,
+      textFields: [fact.district, fact.desc, fact.name, fact.region],
+    });
 
-    const nextCoord = prov
+    const nextCoord = district
+      ? findDispersedPointInDistrict(district, prov, occupied, idx * 17 + fact.id)
+      : prov
       ? findDispersedPointInProvince(prov, occupied, idx * 17 + fact.id)
       : findDispersedPointAroundAnchor(fact.lat, fact.lng, occupied, idx * 17 + fact.id);
 

@@ -11,7 +11,6 @@ import {
 import {
   Layers,
   Menu,
-  Search,
   Castle,
   Shield,
   ShieldCheck,
@@ -44,8 +43,6 @@ import {
   Medal,
   Palette,
   Link2,
-  Sun,
-  Moon,
   Share2,
   Globe,
   RotateCcw,
@@ -57,17 +54,19 @@ import {
   filterFactsByActiveYear,
   formatKurdishYear,
   formatDigits,
-  getFactYearSpan,
 } from '../utils/yearUtils';
 import { KurdishMapBorderIllumination } from './KurdishMapBorderIllumination';
-import { getCategoryInfo, getAccessibleCategoryColor } from '../types/history';
+import { KurdistanSearchButton } from './KurdistanSearchButton';
+import {
+  getCategoryInfo,
+  getAccessibleCategoryColor,
+  PHOTO_ONLY_MARKER_COLOR,
+  isPhotoOnlyFact,
+} from '../types/history';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import {
-  getLinkedFacts,
   getKnowledgeGraphNetwork,
-  compareFactsChronologically,
-  KnowledgeGraphNetwork,
 } from '../utils/factRelations';
 import { THEME_LIST } from '../types/theme';
 import { getFactDisplayImage } from '../utils/historicalImages';
@@ -79,6 +78,7 @@ import {
   filterFactsByProvince,
   KURDISTAN_PROVINCES,
   getProvinceBounds,
+  getCleanLocationLabel,
 } from '../data/kurdishProvincesData';
 import { ProvinceSelectorModal } from './ProvinceSelectorModal';
 
@@ -110,7 +110,6 @@ interface Props {
   onOpenHero?: () => void;
   onOpenSettings?: () => void;
   onOpenMenu?: () => void;
-  onOpenJourney?: () => void;
   onOpenTheme?: () => void;
   mapMode?: 'dark' | 'satellite';
   setMapMode?: (mode: 'dark' | 'satellite') => void;
@@ -239,6 +238,16 @@ export const TAG_FILTER_OPTIONS = [
     color: '#14b8a6',
     accentClass: 'text-teal-400',
   },
+  {
+    id: 'photo',
+    label: 'تەنها وێنە (وێنەی مێژوویی)',
+    labelEn: 'Photos Only (Historical Images)',
+    shortLabel: 'تەنها وێنە',
+    shortLabelEn: 'Photos Only',
+    icon: Camera,
+    color: PHOTO_ONLY_MARKER_COLOR,
+    accentClass: 'text-slate-300',
+  },
 ];
 
 const KurdishDarkLeafletMapInner: React.FC<Props> = ({
@@ -254,7 +263,6 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
   onOpenHero,
   onOpenSettings,
   onOpenMenu,
-  onOpenJourney,
   onOpenTheme,
   mapMode: externalMapMode,
   activeTagFilter,
@@ -353,10 +361,15 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
   // Map Mode: 'dark' (Esri Dark Canvas) or 'satellite' (Esri Dark Satellite) — controlled via Settings
   const mapMode = externalMapMode ?? 'dark';
 
-  // Quick Topic Summary Card / Side Inspector Drawer state
+  // Quick Topic Map Bubble state & anchored 60fps position refs
   const [showQuickSummary, setShowQuickSummary] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const copiedSummaryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bubbleAnchorRef = useRef<HTMLDivElement>(null);
+  const bubbleCardRef = useRef<HTMLDivElement>(null);
+  const bubbleArrowBottomRef = useRef<HTMLDivElement>(null);
+  const bubbleArrowTopRef = useRef<HTMLDivElement>(null);
+  const bubbleBaseZoomRef = useRef<number>(7.5);
   const [lightboxImage, setLightboxImage] = useState<{
     url: string;
     caption?: string;
@@ -445,7 +458,7 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
   }, [externalFlyTo]);
 
   // Theme Context & Modal state
-  const { theme, themeId, setTheme, colorMode, setColorMode, toggleColorMode } = useTheme();
+  const { theme, themeId, setTheme, colorMode, setColorMode } = useTheme();
   const isDark = colorMode === 'dark';
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
 
@@ -465,23 +478,16 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
 
   // Compute fact counts per unified category
   const tagCounts = useMemo(() => {
-    const counts: Record<string, number> = { all: facts.length };
+    const counts: Record<string, number> = { all: facts.length, photo: 0 };
     facts.forEach((f) => {
       const catId = getCategoryInfo(f, language).id;
       counts[catId] = (counts[catId] || 0) + 1;
+      if (isPhotoOnlyFact(f)) {
+        counts.photo = (counts.photo || 0) + 1;
+      }
     });
     return counts;
   }, [facts, language]);
-
-  // Selected Fact's linked historical entities & figures
-  const selectedLinked = useMemo(() => {
-    return getLinkedFacts(selectedFact, facts);
-  }, [selectedFact, facts]);
-
-  // Selected Fact's Knowledge Graph network
-  const selectedKnowledgeGraph = useMemo(() => {
-    return getKnowledgeGraphNetwork(selectedFact, facts, language);
-  }, [selectedFact, facts, language]);
 
   // Active filter object definition
   const currentFilterObj = useMemo(() => {
@@ -843,10 +849,10 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
 
       const customIcon = L.divIcon({
         html: `
-          <div class="preserve-contrast relative w-6 h-6 flex items-center justify-center select-none pointer-events-none map-pin-circle">
+          <div class="preserve-contrast relative w-5 h-5 flex items-center justify-center select-none pointer-events-none map-pin-circle">
             <div class="absolute -inset-1 rounded-full bg-amber-400/35 animate-ping"></div>
-            <div class="relative w-4 h-4 rounded-full bg-amber-500 border-2 border-white shadow-[0_0_12px_rgba(245,158,11,0.9)] flex items-center justify-center">
-              <div class="w-1.5 h-1.5 rounded-full bg-black"></div>
+            <div class="relative w-3 h-3 rounded-full bg-amber-500 border-[1.5px] border-white shadow-[0_0_10px_rgba(245,158,11,0.9)] flex items-center justify-center">
+              <div class="w-1 h-1 rounded-full bg-black"></div>
             </div>
             <div class="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 px-2 py-0.5 rounded-none bg-black border border-amber-500 text-[10px] font-bold text-amber-300 whitespace-nowrap" dir="${dir}">
               ${isEn ? 'Selected Location' : 'پۆینتی دەستنیشانکراو'}
@@ -854,8 +860,8 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
           </div>
         `,
         className: 'custom-picked-marker',
-        iconSize: [24, 24],
-        iconAnchor: [12, 12],
+        iconSize: [20, 20],
+        iconAnchor: [10, 10],
       });
 
       try {
@@ -1072,7 +1078,9 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
     }
 
     // 2. Category Filter (پۆلێن)
-    if (activeTagFilter !== 'all') {
+    if (activeTagFilter === 'photo') {
+      list = list.filter((fact) => isPhotoOnlyFact(fact));
+    } else if (activeTagFilter !== 'all') {
       list = list.filter((fact) => getCategoryInfo(fact).id === activeTagFilter);
     }
 
@@ -1130,8 +1138,9 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
       }
 
       nextIds.add(fact.id);
+      const isPhotoPin = isPhotoOnlyFact(fact);
       const catInfo = getCategoryInfo(fact, language);
-      const tagColor = catInfo.color;
+      const tagColor = isPhotoPin ? PHOTO_ONLY_MARKER_COLOR : catInfo.color;
       const sig = `${lat}:${lng}:${tagColor}`;
       const existing = pool.get(fact.id);
 
@@ -1151,9 +1160,9 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
       try {
         const circle = L.circleMarker([lat, lng], {
           renderer: canvasRenderer,
-          radius: 5.5,
+          radius: 3.6,
           color: '#0b0f1c',
-          weight: 1.5,
+          weight: 1.1,
           opacity: 0.9,
           fillColor: tagColor,
           fillOpacity: 0.95,
@@ -1201,6 +1210,13 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
     });
   }, [visibleFacts, showAllMarkers, language]);
 
+  // Clear quick bubble state if selectedFact is deselected externally (e.g. tab switch)
+  useEffect(() => {
+    if (!selectedFact) {
+      setShowQuickSummary(false);
+    }
+  }, [selectedFact]);
+
   // Update Single Active Selected Marker Separately (never rebuilds all base markers on click)
   useEffect(() => {
     const selectedLayer = selectedMarkerLayerRef.current;
@@ -1222,26 +1238,31 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
       return;
     }
 
+    const isSelectedPhotoPin = isPhotoOnlyFact(selectedFact);
     const catInfo = getCategoryInfo(selectedFact, language);
-    const tagColor = catInfo.color;
+    const tagColor = isSelectedPhotoPin ? PHOTO_ONLY_MARKER_COLOR : catInfo.color;
     const glowColor = `${tagColor}d9`;
     const safeName = escapeHtml(selectedFact.name || '');
     const alignClass = isEn ? 'text-left' : 'text-right';
 
-    const iconSize: [number, number] = [28, 28];
-    const iconAnchor: [number, number] = [14, 14];
+    const iconSize: [number, number] = [20, 20];
+    const iconAnchor: [number, number] = [10, 10];
     const iconHtml = `
-      <div class="preserve-contrast relative w-8 h-8 flex items-center justify-center select-none pointer-events-auto animate-marker-pop map-pin-circle">
-        <div class="absolute -inset-2 rounded-full pointer-events-none opacity-40 animate-ping" style="background-color: ${glowColor};"></div>
-        <div class="relative w-5 h-5 rounded-full border-2 border-white flex items-center justify-center cursor-pointer shadow-lg z-10" style="background-color: ${tagColor};">
-          <div class="w-1.5 h-1.5 rounded-full bg-white"></div>
+      <div class="preserve-contrast relative w-5 h-5 flex items-center justify-center select-none pointer-events-auto animate-marker-pop map-pin-circle">
+        <div class="absolute -inset-1.5 rounded-full pointer-events-none opacity-45 animate-ping" style="background-color: ${glowColor};"></div>
+        <div class="relative w-3.5 h-3.5 rounded-full border-[1.5px] border-white flex items-center justify-center cursor-pointer shadow-lg z-10" style="background-color: ${tagColor};">
+          <div class="w-1 h-1 rounded-full bg-white"></div>
         </div>
-        <div class="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 pointer-events-auto z-50">
-          <div class="w-2 h-2 rotate-45 bg-[#080c14] border-t border-l border-amber-400/50 mx-auto -mb-1"></div>
-          <div dir="${dir}" class="px-3 py-1 bg-[#080c14] border border-amber-500/60 whitespace-nowrap ${alignClass} shadow-lg">
-            <span class="text-xs font-black text-white tracking-wide font-heading">${safeName}</span>
-          </div>
-        </div>
+        ${
+          !showQuickSummary
+            ? `<div class="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 pointer-events-auto z-50">
+                <div class="w-2 h-2 rotate-45 bg-[#080c14] border-t border-l border-amber-400/50 mx-auto -mb-1"></div>
+                <div dir="${dir}" class="px-3 py-1 bg-[#080c14] border border-amber-500/60 whitespace-nowrap ${alignClass} shadow-lg">
+                  <span class="text-xs font-black text-white tracking-wide font-heading">${safeName}</span>
+                </div>
+              </div>`
+            : ''
+        }
       </div>
     `;
 
@@ -1263,6 +1284,23 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
           L.DomEvent.stopPropagation(e);
         }
         setIsPrincipalityFocusActive(true);
+        const currentZ = mapInstanceRef.current?.getZoom() ?? 7.5;
+        const targetZ = Math.max(currentZ, 7.5);
+        bubbleBaseZoomRef.current = targetZ;
+        if (mapInstanceRef.current && currentZ < 7.5) {
+          const size = mapInstanceRef.current.getSize();
+          const projected = mapInstanceRef.current.project([lat, lng], targetZ);
+          const bubbleOffsetPx = Math.min(138, Math.max(88, Math.round(size.y * 0.17)));
+          const targetLatLng = mapInstanceRef.current.unproject(
+            L.point(projected.x, projected.y - bubbleOffsetPx),
+            targetZ
+          );
+          mapInstanceRef.current.flyTo(targetLatLng, targetZ, {
+            animate: true,
+            duration: 0.9,
+            easeLinearity: 0.25,
+          });
+        }
         onSelectFact(selectedFact);
         setShowQuickSummary(true);
       });
@@ -1271,9 +1309,9 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
     } catch (err) {
       console.warn('Failed to add selected marker:', err);
     }
-  }, [selectedFact, language, dir, isEn]);
+  }, [selectedFact, language, dir, isEn, showQuickSummary]);
 
-  // Smooth camera flyTo on selectedFact change (disabled while intro is running)
+  // Smooth camera flyTo on selectedFact change (offset slightly north so the bubble sits cleanly above the pin)
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !selectedFact || playMapIntro) return;
@@ -1294,22 +1332,149 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
     try {
       const size = map.getSize();
       if (!size || size.x === 0 || size.y === 0) {
+        bubbleBaseZoomRef.current = 8;
         map.setView([lat, lng], 8);
         return;
       }
       const currentZoom = map.getZoom();
       const safeZoom = Number.isFinite(currentZoom) ? Math.max(currentZoom, 7.5) : 7.5;
-      map.flyTo([lat, lng], safeZoom, {
+      bubbleBaseZoomRef.current = safeZoom;
+      const projected = map.project([lat, lng], safeZoom);
+      const bubbleOffsetPx = Math.min(138, Math.max(88, Math.round(size.y * 0.17)));
+      const targetLatLng = map.unproject(
+        L.point(projected.x, projected.y - bubbleOffsetPx),
+        safeZoom
+      );
+
+      map.flyTo(targetLatLng, safeZoom, {
         animate: true,
-        duration: 1.2,
+        duration: 1.05,
         easeLinearity: 0.25,
       });
     } catch {
       try {
+        bubbleBaseZoomRef.current = 7.5;
         map.setView([lat, lng], 7.5);
       } catch {}
     }
   }, [selectedFact?.id, selectedFact?.lat, selectedFact?.lng, playMapIntro]);
+
+  // Real-time 60fps DOM synchronization anchoring the bubble directly to map coordinates & scaling with zoom
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const anchorEl = bubbleAnchorRef.current;
+    if (!map || !anchorEl || !selectedFact || !showQuickSummary) return;
+
+    const lat = Number(selectedFact.lat);
+    const lng = Number(selectedFact.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    let rafId: number | null = null;
+
+    const applyBubbleTransform = (
+      targetCenter: L.LatLngExpression,
+      targetZoom: number,
+      animateZoom: boolean
+    ) => {
+      const anchor = bubbleAnchorRef.current;
+      const card = bubbleCardRef.current;
+      const activeMap = mapInstanceRef.current;
+      if (!anchor || !activeMap) return;
+
+      const mapSize = activeMap.getSize();
+      if (!mapSize || mapSize.x === 0 || mapSize.y === 0) return;
+
+      const ptLatLng = activeMap.project([lat, lng], targetZoom);
+      const ptCenter = activeMap.project(targetCenter, targetZoom);
+      const ptX = ptLatLng.x - ptCenter.x + mapSize.x / 2;
+      const ptY = ptLatLng.y - ptCenter.y + mapSize.y / 2;
+
+      const baseZoom = bubbleBaseZoomRef.current || 7.5;
+      const rawScale = Math.pow(2, targetZoom - baseZoom);
+      const scale = Math.min(2.6, Math.max(0.06, rawScale));
+
+      const baseW = card?.offsetWidth || (mapSize.x < 640 ? Math.min(420, mapSize.x - 16) : 540);
+      const baseH = (card?.offsetHeight || 234) + 20;
+      const scaledW = baseW * scale;
+      const scaledH = baseH * scale;
+
+      const offscreen =
+        ptX + scaledW / 2 < -40 ||
+        ptX - scaledW / 2 > mapSize.x + 40 ||
+        ptY < -40 ||
+        ptY - scaledH > mapSize.y + 40;
+
+      anchor.style.transition = animateZoom
+        ? 'transform 0.25s cubic-bezier(0, 0, 0.25, 1), opacity 150ms ease'
+        : 'opacity 150ms ease';
+
+      if (offscreen) {
+        anchor.style.opacity = '0';
+        anchor.style.pointerEvents = 'none';
+      } else {
+        anchor.style.opacity = '1';
+        anchor.style.pointerEvents = 'auto';
+      }
+
+      anchor.style.transform = `translate3d(${ptX.toFixed(2)}px, ${ptY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+
+      if (bubbleArrowBottomRef.current) {
+        bubbleArrowBottomRef.current.style.display = 'flex';
+        bubbleArrowBottomRef.current.style.transform = 'translateX(0px)';
+      }
+      if (bubbleArrowTopRef.current) {
+        bubbleArrowTopRef.current.style.display = 'none';
+      }
+    };
+
+    const syncBubblePosition = () => {
+      rafId = null;
+      const activeMap = mapInstanceRef.current;
+      if (!activeMap || (activeMap as any)._animatingZoom) return;
+      applyBubbleTransform(activeMap.getCenter(), activeMap.getZoom(), false);
+    };
+
+    const scheduleSync = () => {
+      if ((map as any)._animatingZoom) return;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(syncBubblePosition);
+    };
+
+    const handleZoomAnim = (e: L.ZoomAnimEvent) => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      applyBubbleTransform(e.center, e.zoom, true);
+    };
+
+    syncBubblePosition();
+    map.on('move', scheduleSync);
+    map.on('zoom', scheduleSync);
+    map.on('zoomanim', handleZoomAnim);
+    map.on('zoomend', syncBubblePosition);
+    map.on('viewreset', syncBubblePosition);
+    map.on('moveend', scheduleSync);
+    map.on('resize', scheduleSync);
+
+    let cardObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && bubbleCardRef.current) {
+      cardObserver = new ResizeObserver(scheduleSync);
+      cardObserver.observe(bubbleCardRef.current);
+    }
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      map.off('move', scheduleSync);
+      map.off('zoom', scheduleSync);
+      map.off('zoomanim', handleZoomAnim);
+      map.off('zoomend', syncBubblePosition);
+      map.off('viewreset', syncBubblePosition);
+      map.off('moveend', scheduleSync);
+      map.off('resize', scheduleSync);
+      if (cardObserver) cardObserver.disconnect();
+    };
+  }, [selectedFact, showQuickSummary, leafletMap]);
 
   // On-Map Spiderweb / Constellation Knowledge Graph Laser Lines Renderer
   useEffect(() => {
@@ -1357,6 +1522,7 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
       );
       connectionLine.on('click', () => {
         onSelectFact(link.target);
+        setShowQuickSummary(true);
       });
       kgLayer.addLayer(connectionLine);
 
@@ -1381,6 +1547,7 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
       });
       badgeMarker.on('click', () => {
         onSelectFact(link.target);
+        setShowQuickSummary(true);
       });
       kgLayer.addLayer(badgeMarker);
     });
@@ -1408,7 +1575,7 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
 
   return (
     <div
-      className={`relative w-full h-full overflow-hidden select-none ${
+      className={`relative z-0 w-full h-full overflow-hidden select-none ${
         colorMode === 'light' ? 'bg-[#eae7de]' : 'bg-[#12161f]'
       } ${isPickingLocation ? 'cursor-crosshair' : ''}`}
     >
@@ -1441,7 +1608,7 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
         <div
           className="absolute inset-0 pointer-events-none z-10"
           style={{
-            background: `radial-gradient(circle at center, transparent 62%, ${getCategoryInfo(selectedFact, language).color}1f 100%)`,
+            background: `radial-gradient(circle at center, transparent 62%, ${(isPhotoOnlyFact(selectedFact) ? PHOTO_ONLY_MARKER_COLOR : getCategoryInfo(selectedFact, language).color)}1f 100%)`,
           }}
         />
       )}
@@ -1456,47 +1623,28 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
         durationMs={4000}
       />
 
-      {/* 3. Unified Calm Top Map Search & Control Bar (Navbar handles Home/Lang/Theme/Settings) */}
+      {/* 3. Unified Calm Top Map Search & Compact Icon Strip (Navbar handles Home/Lang/Theme/Settings) */}
       <div
-        className="absolute top-2.5 inset-x-2.5 sm:top-3 sm:inset-x-3 z-30 pointer-events-none flex flex-wrap items-center justify-between gap-2"
+        className="absolute top-13.5 inset-x-2.5 sm:top-15 sm:inset-x-3 z-30 pointer-events-none flex flex-wrap items-center justify-between gap-1.5 sm:gap-2"
         dir={dir}
       >
-        {/* Start Cluster: Inline Map Search + Categories + Provinces */}
-        <div className="pointer-events-auto flex items-center gap-1.5 flex-wrap max-w-full">
-          {/* Inline Map Search (Slim & Narrow) */}
-          <div ref={mapSearchRef} className="relative w-36 xs:w-44 sm:w-48">
-            <div className="glass-dock-2026 rounded-xl flex items-center px-2 h-8 border border-transparent focus-within:border-amber-400/70 transition-colors shadow-lg">
-              <Search className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
-              <input
-                type="text"
-                value={mapSearchQuery}
-                onFocus={() => setShowMapSearchResults(true)}
-                onChange={(e) => {
-                  setMapSearchQuery(e.target.value);
-                  setShowMapSearchResults(true);
-                }}
-                placeholder={isEn ? 'Search map...' : 'گەڕان لە نەخشە...'}
-                className={`bare-input w-full bg-transparent text-xs font-medium px-2 focus:outline-none ${
-                  isDark ? 'text-white placeholder:text-slate-400' : 'text-slate-900 placeholder:text-slate-500'
-                }`}
-              />
-              {mapSearchQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMapSearchQuery('');
-                    setShowMapSearchResults(false);
-                  }}
-                  className={`p-0.5 rounded cursor-pointer ${
-                    isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                  title={isEn ? 'Clear search' : 'سڕینەوە'}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
+        {/* Start Cluster: Expandable Map Search + Compact Icon Strip */}
+        <div className="pointer-events-auto flex items-center gap-1.5 min-w-0 max-w-full">
+          {/* Expandable Icon-Only Search with Kurdistan -> Magnifier Morph */}
+          <KurdistanSearchButton
+            variant="map"
+            containerRef={mapSearchRef}
+            value={mapSearchQuery}
+            onFocusInput={() => setShowMapSearchResults(true)}
+            onChange={(val) => {
+              setMapSearchQuery(val);
+              setShowMapSearchResults(true);
+            }}
+            onAfterClear={() => setShowMapSearchResults(false)}
+            placeholder={isEn ? 'Search map...' : 'گەڕان لە نەخشە...'}
+            openAriaLabel={isEn ? 'Search map' : 'گەڕان لە نەخشە'}
+            clearOrCloseTitle={mapSearchQuery ? (isEn ? 'Clear search' : 'سڕینەوە') : isEn ? 'Close search' : 'داخستن'}
+          >
             {/* Live Search Dropdown */}
             {showMapSearchResults && mapSearchQuery.trim().length > 0 && (
               <div
@@ -1550,37 +1698,35 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
                 )}
               </div>
             )}
-          </div>
+          </KurdistanSearchButton>
 
-          {/* Categories + Provinces Pill */}
-          <div className="glass-dock-2026 rounded-xl p-0.5 flex items-center gap-0.5 shadow-lg">
+          {/* Compact Icon-Only Strip: Category | Province | Reset Camera */}
+          <div className="glass-dock-2026 rounded-xl p-0.5 flex items-center gap-0.5 shadow-lg shrink-0">
             <button
               type="button"
               onClick={() => setIsCategoryModalOpen((prev) => !prev)}
-              className={`relative flex items-center gap-1.5 px-2.5 h-8.5 rounded-lg transition-all cursor-pointer active:scale-95 text-xs font-bold ${
+              className={`relative flex items-center justify-center w-8 h-7.5 rounded-lg transition-all cursor-pointer active:scale-95 ${
                 activeTagFilter !== 'all'
                   ? isDark
-                    ? 'bg-amber-400/25 text-amber-300 border border-amber-400/40'
-                    : 'bg-amber-100 text-amber-950 border border-amber-400'
+                    ? 'bg-amber-400/25 text-amber-300'
+                    : 'bg-amber-100 text-amber-950'
                   : isDark
                   ? 'text-slate-200 hover:text-amber-300 hover:bg-white/[0.08]'
                   : 'text-slate-800 hover:text-amber-900 hover:bg-amber-50'
               }`}
-              title={isEn ? 'Filter by category' : 'پۆلێنەکان'}
+              title={
+                activeTagFilter === 'all'
+                  ? isEn
+                    ? 'Filter by category'
+                    : 'پۆلێنەکان'
+                  : `${isEn ? 'Category' : 'پۆلێن'}: ${isEn ? currentFilterObj.shortLabelEn : currentFilterObj.shortLabel}`
+              }
+              aria-label={isEn ? 'Filter by category' : 'پۆلێنەکان'}
             >
               <Layers className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
-              <span className="whitespace-nowrap hidden xs:inline">
-                {activeTagFilter === 'all'
-                  ? isEn
-                    ? 'Categories'
-                    : 'پۆلێنەکان'
-                  : isEn
-                  ? currentFilterObj.shortLabelEn
-                  : currentFilterObj.shortLabel}
-              </span>
               {activeTagFilter !== 'all' && (
                 <span
-                  className="w-2 h-2 rounded-full shrink-0"
+                  className="preserve-circle absolute top-1 end-1 w-1.5 h-1.5 rounded-full"
                   style={{ backgroundColor: getAccessibleCategoryColor(currentFilterObj.color, isDark) }}
                 />
               )}
@@ -1591,62 +1737,62 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setIsProvinceModalOpen((prev) => !prev)}
-              className={`relative flex items-center gap-1.5 px-2.5 h-8.5 rounded-lg transition-all cursor-pointer active:scale-95 text-xs font-bold ${
+              className={`relative flex items-center justify-center w-8 h-7.5 rounded-lg transition-all cursor-pointer active:scale-95 ${
                 activeProvince !== 'all'
                   ? isDark
-                    ? 'bg-amber-400/25 text-amber-300 border border-amber-400/40'
-                    : 'bg-amber-100 text-amber-950 border border-amber-400'
+                    ? 'bg-amber-400/25 text-amber-300'
+                    : 'bg-amber-100 text-amber-950'
                   : isDark
                   ? 'text-slate-200 hover:text-amber-300 hover:bg-white/[0.08]'
                   : 'text-slate-800 hover:text-amber-900 hover:bg-amber-50'
               }`}
-              title={isEn ? 'Filter by province' : 'پارێزگاکان'}
+              title={
+                activeProvince === 'all'
+                  ? isEn
+                    ? 'Filter by province'
+                    : 'پارێزگاکان'
+                  : `${isEn ? 'Province' : 'پارێزگا'}: ${isEn ? currentProvinceObj?.nameEn || currentProvinceObj?.name : currentProvinceObj?.name}`
+              }
+              aria-label={isEn ? 'Filter by province' : 'پارێزگاکان'}
             >
               <MapPin className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
-              <span className="whitespace-nowrap hidden xs:inline">
-                {activeProvince === 'all'
-                  ? isEn
-                    ? 'Provinces'
-                    : 'پارێزگاکان'
-                  : isEn
-                  ? currentProvinceObj?.nameEn || currentProvinceObj?.name || 'Province'
-                  : currentProvinceObj?.name || 'پارێزگا'}
-              </span>
+              {activeProvince !== 'all' && (
+                <span className="preserve-circle absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-amber-500" />
+              )}
             </button>
-          </div>
-        </div>
 
-        {/* End Cluster: Reset Camera + Admin Bar */}
-        <div className="pointer-events-auto flex items-center gap-1.5 flex-wrap">
-          <div className="glass-dock-2026 rounded-xl p-0.5 flex items-center gap-0.5 shadow-lg">
-            {/* Reset Camera */}
+            <div className={`w-[1px] h-4 ${isDark ? 'bg-white/10' : 'bg-slate-300'}`} />
+
             <button
               type="button"
               onClick={handleResetCamera}
-              className={`flex items-center justify-center w-8 h-8 rounded-lg transition-all cursor-pointer active:scale-95 ${
+              className={`flex items-center justify-center w-8 h-7.5 rounded-lg transition-all cursor-pointer active:scale-95 ${
                 isDark
                   ? 'text-slate-200 hover:text-amber-300 hover:bg-white/[0.08]'
                   : 'text-slate-800 hover:text-amber-900 hover:bg-amber-50'
               }`}
               title={isEn ? 'Reset map view to Greater Kurdistan' : 'گەڕانەوەی دیدی نەخشە بۆ کوردستانی گەورە'}
+              aria-label={isEn ? 'Reset map view' : 'گەڕانەوەی دیدی نەخشە'}
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
           </div>
+        </div>
 
-          {/* Admin Quick Bar when active */}
-          {isAdmin && (
+        {/* End Cluster: Admin Quick Bar when active */}
+        {isAdmin && (
+          <div className="pointer-events-auto flex items-center gap-1.5 flex-wrap">
             <div
-              className={`flex items-center gap-1 px-2 py-0.5 rounded-xl glass-dock-2026 border shadow-lg ${
+              className={`flex items-center gap-1 px-1.5 py-0.5 rounded-xl glass-dock-2026 border shadow-lg ${
                 isDark ? 'border-amber-400/30' : 'border-amber-400/50'
               }`}
             >
-              <span className={`w-2 h-2 rounded-full animate-pulse shrink-0 ${isDark ? 'bg-amber-400' : 'bg-amber-600'}`} />
+              <span className={`preserve-circle w-2 h-2 rounded-full animate-pulse shrink-0 ${isDark ? 'bg-amber-400' : 'bg-amber-600'}`} />
               {onOpenSubmittedPhotos && (
                 <button
                   type="button"
                   onClick={onOpenSubmittedPhotos}
-                  className={`flex items-center gap-1 px-2 h-8 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  className={`flex items-center gap-1 px-2 h-7.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
                     isDark
                       ? 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-200'
                       : 'bg-amber-100 hover:bg-amber-200 text-amber-950'
@@ -1666,7 +1812,7 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onOpenAddFact('photo_only')}
-                    className={`flex items-center gap-1 px-2 h-8 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                    className={`flex items-center gap-1 px-2 h-7.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
                       isDark ? 'text-slate-200 hover:bg-white/10' : 'text-slate-800 hover:bg-slate-100'
                     }`}
                     title={isEn ? 'Add quick photo' : 'وێنەی نوێ'}
@@ -1677,7 +1823,7 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onOpenAddFact('standard')}
-                    className={`flex items-center gap-1 px-2 h-8 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                    className={`flex items-center gap-1 px-2 h-7.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
                       isDark ? 'text-slate-200 hover:bg-white/10' : 'text-slate-800 hover:bg-slate-100'
                     }`}
                     title={isEn ? 'Add topic' : 'بابەتی نوێ'}
@@ -1691,7 +1837,7 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={onLogoutAdmin}
-                  className={`flex items-center gap-1 px-2 h-8 rounded-lg text-[11px] font-bold cursor-pointer ${
+                  className={`flex items-center gap-1 px-2 h-7.5 rounded-lg text-[11px] font-bold cursor-pointer ${
                     isDark ? 'text-rose-300 hover:bg-rose-950/60' : 'text-rose-700 hover:bg-rose-100'
                   }`}
                   title={isEn ? 'Exit Admin' : 'دەرچوون'}
@@ -1700,12 +1846,12 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
                 </button>
               )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* 3B. Status Pills Below Top Toolbar: Pick Mode / Category Filter / Authority Focus / Empty EN Helper */}
-      <div className="absolute top-[96px] sm:top-[60px] left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-1.5 max-w-[92vw]" dir={dir}>
+      <div className="absolute top-[52px] sm:top-[58px] left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-1.5 max-w-[92vw]" dir={dir}>
         {/* A. Picking Location Prompt */}
         {isPickingLocation ? (
           <div className="preserve-contrast flex items-center gap-2 pointer-events-auto px-4 py-2 rounded-xl bg-amber-500/95 text-slate-950 font-bold text-xs shadow-[0_0_30px_rgba(245,158,11,0.5)] border border-amber-300 animate-bounce">
@@ -1846,350 +1992,259 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 4. Non-Overlapping Side Inspector Drawer (Desktop) & Bottom Sheet (Mobile) */}
+      {/* 4. iOS 26 Liquid Glass Horizontal Capsule Bubble anchored above the selected point */}
       {selectedFact && showQuickSummary && (() => {
-        const stepList = visibleFacts.length > 1 ? visibleFacts : facts;
-        const currentIdx = stepList.findIndex((f) => f.id === selectedFact.id);
-        const handleStepTopic = (delta: -1 | 1) => {
-          if (stepList.length <= 1) return;
-          const baseIdx = currentIdx >= 0 ? currentIdx : 0;
-          const nextIdx = (baseIdx + delta + stepList.length) % stepList.length;
-          onSelectFact(stepList[nextIdx]);
-          setShowQuickSummary(true);
-        };
         const displayImg = getFactDisplayImage(selectedFact);
+        const isPhotoPin = isPhotoOnlyFact(selectedFact);
+        const categoryInfo = getCategoryInfo(selectedFact, language);
+        const pointAccentColor = isPhotoPin ? PHOTO_ONLY_MARKER_COLOR : categoryInfo.color;
+        const rawTitle = (selectedFact.name || '').trim();
+        const rawCaption = (selectedFact.imageCaption || '').trim();
+        const genericPhotoTitles = new Set(['وێنەی مێژوویی', 'Historical Photograph', 'Historical Photo']);
+        const displayTitle =
+          isPhotoPin && (!rawTitle || genericPhotoTitles.has(rawTitle)) && rawCaption
+            ? rawCaption
+            : rawTitle || rawCaption || (isEn ? 'Historical Point' : 'خاڵی مێژوویی');
+
+        const cleanLocation = getCleanLocationLabel(selectedFact, language);
+        const yearOrCentury = selectedFact.year || selectedFact.century;
+
+        // Deduplicate repeated title/location prefixes from summary; omit summary entirely for photo-only pins
+        let dedupedSummary = '';
+        if (!isPhotoPin) {
+          let rawSummary = (selectedFact.fullText || selectedFact.desc || '').trim();
+          if (displayTitle && rawSummary) {
+            const escapedTitle = displayTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            rawSummary = rawSummary
+              .replace(new RegExp(`^${escapedTitle}\\s*[:：\\-–—،,.\\s]*`, 'i'), '')
+              .trim();
+          }
+          const normalizedTitle = displayTitle.toLowerCase();
+          const normalizedSummary = rawSummary.toLowerCase();
+          const normalizedLoc = (cleanLocation || '').trim().toLowerCase();
+          if (
+            rawSummary &&
+            normalizedSummary !== normalizedTitle &&
+            normalizedSummary !== normalizedLoc
+          ) {
+            dedupedSummary = rawSummary;
+          }
+        }
+
+        const handleCopyBubbleTopic = async () => {
+          let ok = await copyTopicToClipboard(selectedFact, language);
+          if (!ok) {
+            try {
+              if (navigator?.clipboard?.writeText) {
+                await navigator.clipboard.writeText(
+                  isEn
+                    ? `📌 «${displayTitle}»\n\n${selectedFact.fullText || selectedFact.desc}\n\n📍 Location: ${selectedFact.desc}\n🔗 ${getShareableTopicUrl(selectedFact.id, language)}\n\nSource: kurdistan info map`
+                    : `📌 «${displayTitle}»\n\n${selectedFact.fullText || selectedFact.desc}\n\n📍 شوێن: ${selectedFact.desc}\n🔗 ${getShareableTopicUrl(selectedFact.id, language)}\n\nسەرچاوە: نەخشە زانیاری کوردستان-kurdistan info map`
+                );
+                ok = true;
+              }
+            } catch {
+              // ignore clipboard failure
+            }
+          }
+          if (ok) {
+            setCopiedSummary(true);
+            if (copiedSummaryTimeoutRef.current) clearTimeout(copiedSummaryTimeoutRef.current);
+            copiedSummaryTimeoutRef.current = setTimeout(() => setCopiedSummary(false), 2000);
+          }
+        };
 
         return (
-          <aside
+          <div
+            ref={bubbleAnchorRef}
             dir={dir}
             onClick={(e) => e.stopPropagation()}
-            className={`absolute inset-x-2 bottom-2 max-h-[62dvh] md:inset-x-auto md:top-16 md:bottom-3 md:end-3 md:w-[375px] lg:w-[405px] md:max-h-none z-40 rounded-2xl sm:rounded-3xl glass-dock-2026 border flex flex-col overflow-hidden text-start animate-spatial-spring select-text shadow-2xl ${
-              isDark ? 'border-white/15' : 'border-slate-300'
-            }`}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              if (e.touches.length <= 1) e.stopPropagation();
+            }}
+            className="absolute top-0 left-0 z-40 will-change-transform"
+            style={{ opacity: 0, pointerEvents: 'none', transformOrigin: '0 0' }}
           >
-            {/* Inspector Header */}
-            <div className={`px-4 pt-3.5 pb-3 border-b shrink-0 flex items-start justify-between gap-2 ${
-              isDark ? 'border-white/[0.08]' : 'border-slate-200'
-            }`}>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <div className="w-5 h-3.5 rounded-xs bg-gradient-to-b from-red-600 via-white to-emerald-600 flex items-center justify-center shadow-xs shrink-0 border border-amber-400/50">
-                    <span className="text-[6px] text-amber-500 font-bold leading-none select-none">☀️</span>
-                  </div>
-                  <div className={`flex items-center gap-1.5 text-[11px] truncate ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                    <span
-                      className="font-semibold truncate"
-                      style={{ color: getAccessibleCategoryColor(getCategoryInfo(selectedFact, language).color, isDark) }}
-                    >
-                      {getCategoryInfo(selectedFact, language).name || selectedFact.tag || (isEn ? 'Historical Power' : 'دەسەڵاتی مێژوویی')}
-                    </span>
-                    {(selectedFact.year || selectedFact.century) && (
-                      <>
-                        <span aria-hidden="true" className={`font-mono ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>·</span>
-                        <span className={`font-mono tabular-nums font-bold shrink-0 ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>
-                          {selectedFact.year || selectedFact.century}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <h3 className={`text-base sm:text-lg font-extrabold font-heading leading-snug mt-1 ${
-                  isDark ? 'text-white' : 'text-slate-900'
-                }`}>
-                  {selectedFact.name}
-                </h3>
+            <div
+              ref={bubbleCardRef}
+              className="preserve-contrast relative w-[min(420px,calc(100vw-16px))] sm:w-[540px] text-start select-text"
+              style={{ transform: 'translate(-50%, calc(-100% - 14px))' }}
+            >
+              {/* Luminous Liquid-Glass Stem & Droplet Connector aligned directly to the map pin */}
+              <div
+                ref={bubbleArrowTopRef}
+                aria-hidden="true"
+                className="hidden absolute left-1/2 -top-3.5 -ml-1.5 w-3 flex-col items-center pointer-events-none z-0"
+              >
+                <span className="w-2 h-2 rounded-full bg-amber-300/95 border border-white/80 shadow-[0_0_12px_rgba(251,191,36,0.95)]" />
+                <span className="w-px h-2 bg-gradient-to-b from-amber-300/90 to-white/40" />
+              </div>
+              <div
+                ref={bubbleArrowBottomRef}
+                aria-hidden="true"
+                className="flex absolute left-1/2 -bottom-3.5 -ml-1.5 w-3 flex-col items-center pointer-events-none z-0"
+              >
+                <span className="w-px h-2 bg-gradient-to-t from-amber-300/90 to-white/40" />
+                <span className="w-2 h-2 rounded-full bg-amber-300/95 border border-white/80 shadow-[0_0_12px_rgba(251,191,36,0.95)]" />
               </div>
 
-              {/* Prev / Next / Close Controls */}
-              <div className="flex items-center gap-1 shrink-0">
-                {stepList.length > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleStepTopic(-1)}
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center border transition-colors cursor-pointer ${
-                        isDark
-                          ? 'bg-white/[0.06] hover:bg-white/[0.14] text-slate-300 hover:text-white border-white/[0.08]'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
-                      }`}
-                      title={isEn ? 'Previous site' : 'شوێنی پێشوو'}
-                    >
-                      {isEn ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleStepTopic(1)}
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center border transition-colors cursor-pointer ${
-                        isDark
-                          ? 'bg-white/[0.06] hover:bg-white/[0.14] text-slate-300 hover:text-white border-white/[0.08]'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
-                      }`}
-                      title={isEn ? 'Next site' : 'شوێنی دواتر'}
-                    >
-                      {isEn ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-                    </button>
-                  </>
-                )}
+              {/* Liquid Glass Horizontal Capsule */}
+              <div className="relative z-10 rounded-[28px] p-3 sm:p-3.5 overflow-hidden map-glass-bubble">
+                {/* Refractive Specular Rim Glow */}
+                <div className="pointer-events-none absolute inset-x-10 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-white/75 to-transparent z-20" />
+                <div className="pointer-events-none absolute inset-x-12 bottom-0 h-px bg-gradient-to-r from-transparent via-amber-300/55 to-transparent z-20" />
+
+                {/* Floating Crystal Close Pill */}
                 <button
                   type="button"
                   onClick={() => setShowQuickSummary(false)}
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer border ${
-                    isDark
-                      ? 'bg-white/[0.06] hover:bg-white/[0.14] text-slate-300 hover:text-white border-white/[0.08]'
-                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-950 border-slate-300'
-                  }`}
-                  title={isEn ? 'Minimize inspector' : 'داخستنی پانێڵ'}
+                  className="absolute top-3 end-3 z-20 w-7 h-7 rounded-full bg-white/15 hover:bg-white/28 backdrop-blur-md border border-white/30 text-white hover:text-amber-200 flex items-center justify-center transition-all cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.4)]"
+                  title={isEn ? 'Close' : 'داخستن'}
+                  aria-label={isEn ? 'Close' : 'داخستن'}
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              </div>
-            </div>
 
-            {/* Scrollable Inspector Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-4 space-y-3">
-              {/* Topic Image or Compact Submit Link Box */}
-              {!displayImg ? (
-                <div className="flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => setFactToSubmitPhoto(selectedFact)}
-                    className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-dashed text-xs font-bold transition-all cursor-pointer active:scale-95 ${
-                      isDark
-                        ? 'border-amber-500/45 bg-amber-500/[0.08] hover:bg-amber-500/[0.16] text-amber-300'
-                        : 'border-amber-500/60 bg-amber-50/80 hover:bg-amber-100 text-amber-900'
-                    }`}
-                    title={isEn ? 'Suggest Image URL' : 'ناردنی لینکی وێنە'}
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 ${
-                        isDark
-                          ? 'bg-amber-500/20 border-amber-400/40 text-amber-400'
-                          : 'bg-amber-100 border-amber-300 text-amber-800'
-                      }`}
-                    >
-                      <ImagePlus className="w-3.5 h-3.5 stroke-[2.2]" />
-                    </span>
-                    <span>{isEn ? 'Send Photo Link' : 'ناردنی لینکی وێنە'}</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="preserve-contrast relative rounded-2xl overflow-hidden border border-white/[0.1] bg-black/90 group shadow-md flex flex-col items-center justify-center p-1.5">
-                  <img
-                    src={displayImg}
-                    alt={selectedFact.imageCaption || selectedFact.name}
-                    className="max-h-48 sm:max-h-56 max-w-full w-auto h-auto object-contain mx-auto rounded-xl group-hover:scale-[1.01] transition-transform duration-300 cursor-pointer"
-                    onClick={() =>
-                      setLightboxImage({
-                        url: displayImg,
-                        caption: selectedFact.imageCaption,
-                        title: selectedFact.name,
-                      })
-                    }
-                  />
-                  <div className="w-full mt-1.5 px-2.5 py-1 rounded-xl bg-white/[0.08] border border-white/[0.1] text-amber-200 text-[11px] flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <Camera className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="truncate font-medium">{selectedFact.imageCaption || selectedFact.name}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
+                {/* Single Horizontal Row: Image + Text/Actions Side by Side */}
+                <div className="relative z-10 flex items-stretch gap-3 sm:gap-4">
+                  {/* Photo Slot (2x larger) */}
+                  {displayImg ? (
+                    <div
+                      onClick={() =>
                         setLightboxImage({
                           url: displayImg,
                           caption: selectedFact.imageCaption,
-                          title: selectedFact.name,
-                        });
-                      }}
-                      className="p-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-slate-200 hover:text-white cursor-pointer"
-                      title={isEn ? 'Enlarge image' : 'گەورەکردنی وێنە'}
-                    >
-                      <Maximize2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Location Description */}
-              {selectedFact.desc && (
-                <div className={`flex items-center gap-1.5 text-xs font-semibold ${isDark ? 'text-amber-300/90' : 'text-amber-800'}`}>
-                  <MapPin className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
-                  <span>{selectedFact.desc}</span>
-                </div>
-              )}
-
-              {/* Unclipped Readable Historical Narrative */}
-              <div className={`p-3.5 rounded-2xl border text-[13px] leading-relaxed font-normal whitespace-pre-line ${
-                isDark
-                  ? 'bg-white/[0.03] border-white/[0.08] text-slate-200'
-                  : 'bg-slate-50 border-slate-200 text-slate-800'
-              }`}>
-                {selectedFact.fullText || selectedFact.desc}
-              </div>
-
-              {/* Linked Topics (Vertical Chronological Column) */}
-              {((selectedKnowledgeGraph?.nodes.length || 0) > 0 || selectedLinked.allRelated.length > 0) && (() => {
-                const chronologicalLinked = [
-                  ...(selectedKnowledgeGraph?.nodes && selectedKnowledgeGraph.nodes.length > 0
-                    ? selectedKnowledgeGraph.nodes
-                    : selectedLinked.allRelated),
-                ].sort(compareFactsChronologically);
-
-                return (
-                  <div className={`p-3 rounded-2xl border space-y-2 ${
-                    isDark ? 'bg-white/[0.03] border-white/[0.06]' : 'bg-slate-50 border-slate-200'
-                  }`}>
-                    <div className={`flex items-center justify-between text-xs font-bold ${isDark ? 'text-amber-300' : 'text-amber-900'}`}>
-                      <span className="flex items-center gap-1.5">
-                        <Link2 className={`w-3.5 h-3.5 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
-                        <span>{isEn ? 'Connected Sites' : 'شوێنە پەیوەندیدارەکان'}</span>
-                      </span>
-                      <span className={`font-mono tabular-nums text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                        {formatDigits(chronologicalLinked.length, language)}
-                      </span>
-                    </div>
-                    <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto custom-scrollbar pe-0.5">
-                      {chronologicalLinked.map((lf, idx) => {
-                        const c = getCategoryInfo(lf, language);
-                        const accColor = getAccessibleCategoryColor(c.color, isDark);
-                        const rawYear = lf.year || lf.century || getFactYearSpan(lf, language).label;
-                        const displayYear = rawYear ? formatDigits(rawYear, language) : '';
-                        return (
-                          <button
-                            key={lf.id}
-                            type="button"
-                            onClick={() => {
-                              onSelectFact(lf);
-                              setShowQuickSummary(true);
-                            }}
-                            className={`w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between gap-2 border hover:border-amber-400/50 transition-all cursor-pointer active:scale-[0.99] text-start ${
-                              isDark
-                                ? 'border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] text-slate-200'
-                                : 'border-slate-300 bg-white hover:bg-amber-50 text-slate-900'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              <span
-                                className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-mono tabular-nums font-bold shrink-0 ${
-                                  isDark ? 'bg-white/10 text-amber-300' : 'bg-amber-100 text-amber-900'
-                                }`}
-                              >
-                                {formatDigits(idx + 1, language)}
-                              </span>
-                              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: accColor }} />
-                              <span className="truncate font-semibold">{lf.name}</span>
-                            </div>
-                            {displayYear && (
-                              <span
-                                className={`text-[10px] font-mono tabular-nums font-bold shrink-0 px-1.5 py-0.5 rounded-md border ${
-                                  isDark
-                                    ? 'bg-white/[0.04] text-amber-200/90 border-white/10'
-                                    : 'bg-amber-50 text-amber-900 border-amber-200'
-                                }`}
-                              >
-                                {displayYear}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Sticky Inspector Action Footer */}
-            <div className={`px-4 py-3 border-t shrink-0 flex flex-wrap items-center justify-between gap-2 ${
-              isDark ? 'border-white/[0.08] bg-[#070b16]/80' : 'border-slate-200 bg-white/90'
-            }`}>
-              {onOpenDetail && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenDetail(selectedFact);
-                  }}
-                  className="preserve-contrast flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-white font-extrabold text-xs transition-all cursor-pointer active:scale-95 shadow-md"
-                >
-                  <BookOpen className="w-4 h-4" />
-                  <span>{isEn ? 'Read Full Dossier' : 'زانیاریی تەواو و سەرچاوەکان'}</span>
-                </button>
-              )}
-
-              <div className="flex items-center gap-1.5">
-                {isPrincipalityFact(selectedFact) && (
-                  <button
-                    type="button"
-                    onClick={() => setIsPrincipalityFocusActive((prev) => !prev)}
-                    className={`flex items-center gap-1 px-2.5 h-9.5 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
-                      isPrincipalityFocusActive
-                        ? 'liquid-glass-btn-active font-extrabold'
-                        : isDark
-                        ? 'bg-white/[0.06] text-amber-300 border-white/10 hover:bg-white/10'
-                        : 'bg-slate-100 text-amber-900 border-slate-300 hover:bg-slate-200'
-                    }`}
-                    title={isEn ? 'Focus on this polity and its linked sites' : 'فۆکەس لەسەر ئەم دەسەڵاتە'}
-                  >
-                    <Crown className="w-3.5 h-3.5" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={async () => {
-                    let ok = await copyTopicToClipboard(selectedFact, language);
-                    if (!ok) {
-                      try {
-                        if (navigator?.clipboard?.writeText) {
-                          await navigator.clipboard.writeText(
-                            isEn
-                              ? `📌 «${selectedFact.name}»\n\n${selectedFact.fullText || selectedFact.desc}\n\n📍 Location: ${selectedFact.desc}\n🔗 ${getShareableTopicUrl(selectedFact.id, language)}\n\nSource: kurdistan info map`
-                              : `📌 «${selectedFact.name}»\n\n${selectedFact.fullText || selectedFact.desc}\n\n📍 شوێن: ${selectedFact.desc}\n🔗 ${getShareableTopicUrl(selectedFact.id, language)}\n\nسەرچاوە: نەخشە زانیاری کوردستان-kurdistan info map`
-                          );
-                          ok = true;
-                        }
-                      } catch {
-                        // ignore clipboard failure
+                          title: displayTitle,
+                        })
                       }
-                    }
-                    if (ok) {
-                      setCopiedSummary(true);
-                      if (copiedSummaryTimeoutRef.current) clearTimeout(copiedSummaryTimeoutRef.current);
-                      copiedSummaryTimeoutRef.current = setTimeout(() => setCopiedSummary(false), 2000);
-                    }
-                  }}
-                  className={`flex items-center gap-1 px-2.5 h-9.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                    isDark
-                      ? 'bg-white/[0.06] hover:bg-white/10 text-amber-300 border-white/10'
-                      : 'bg-slate-100 hover:bg-slate-200 text-amber-900 border-slate-300'
-                  }`}
-                  title={isEn ? 'Copy share link & summary' : 'کۆپیکردنی بەستەر و دەق'}
-                >
-                  {copiedSummary ? (
-                    <Check className={`w-3.5 h-3.5 ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`} />
+                      className="relative w-[156px] h-[168px] sm:w-[216px] sm:h-[208px] self-stretch rounded-[20px] shrink-0 overflow-hidden bg-black/40 border border-white/25 shadow-[0_8px_22px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.35)] group cursor-pointer"
+                    >
+                      <img
+                        src={getOptimizedImageUrl(displayImg, 'thumb')}
+                        alt={selectedFact.imageCaption || displayTitle}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-white/10" />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLightboxImage({
+                            url: displayImg,
+                            caption: selectedFact.imageCaption,
+                            title: displayTitle,
+                          });
+                        }}
+                        className="absolute bottom-2 end-2 w-7 h-7 rounded-full bg-black/50 hover:bg-black/75 backdrop-blur-md border border-white/35 text-amber-200 flex items-center justify-center transition-colors cursor-pointer"
+                        title={isEn ? 'Enlarge photo' : 'گەورەکردنی وێنە'}
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   ) : (
-                    <Copy className={`w-3.5 h-3.5 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
+                    <button
+                      type="button"
+                      onClick={() => setFactToSubmitPhoto(selectedFact)}
+                      className="w-[144px] min-h-[156px] sm:w-[196px] sm:min-h-[192px] self-stretch rounded-[20px] shrink-0 bg-white/[0.1] hover:bg-amber-400/18 border border-dashed border-amber-300/45 hover:border-amber-300/75 flex flex-col items-center justify-center gap-2 px-3 text-center transition-all cursor-pointer active:scale-95"
+                      title={isEn ? 'Suggest Image URL' : 'ناردنی لینکی وێنە'}
+                    >
+                      <Camera className="w-6 h-6 text-amber-300" />
+                      <span className="text-xs font-bold text-amber-100 leading-tight">
+                        {isEn ? 'Add photo' : 'ناردنی وێنە'}
+                      </span>
+                    </button>
                   )}
-                </button>
+
+                  {/* Content & Actions Column */}
+                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-2 py-0.5">
+                    <div>
+                      <h3
+                        className={`pe-8 text-[14.5px] sm:text-[15.5px] font-extrabold font-heading text-white leading-snug ${
+                          isPhotoPin ? 'line-clamp-2' : 'line-clamp-1'
+                        }`}
+                      >
+                        {displayTitle}
+                      </h3>
+
+                      <div className="flex items-center gap-1.5 text-[11px] sm:text-[11.5px] text-amber-100/95 mt-0.5 truncate">
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0 shadow-[0_0_6px_currentColor]"
+                          style={{ backgroundColor: pointAccentColor, color: pointAccentColor }}
+                        />
+                        {cleanLocation && (
+                          <span className="truncate font-semibold">{cleanLocation}</span>
+                        )}
+                        {cleanLocation && yearOrCentury && (
+                          <span aria-hidden="true" className="text-white/45 font-mono">·</span>
+                        )}
+                        {yearOrCentury && (
+                          <span className="font-mono tabular-nums font-bold text-amber-300 shrink-0">
+                            {yearOrCentury}
+                          </span>
+                        )}
+                      </div>
+
+                      {dedupedSummary && (
+                        <p className="mt-1.5 text-[12px] sm:text-[12.5px] leading-[1.52] text-slate-100 line-clamp-3">
+                          {dedupedSummary}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Two Compact Modern Liquid Glass Pill Buttons */}
+                    <div className="flex items-center gap-2 pt-0.5">
+                      {onOpenDetail && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenDetail(selectedFact)}
+                          className="map-glass-btn-gold flex-1 h-8 px-3.5 rounded-full text-white font-bold text-[11.5px] sm:text-[12px] flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.96]"
+                        >
+                          <BookOpen className="w-3.5 h-3.5 stroke-[2.2] text-amber-200 shrink-0" />
+                          <span className="truncate">{isEn ? 'More Info' : 'زانیاری زیاتر'}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handleCopyBubbleTopic}
+                        className={`h-8 px-3.5 rounded-full text-[11.5px] sm:text-[12px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.96] shrink-0 ${
+                          copiedSummary
+                            ? 'bg-emerald-500/30 border border-emerald-300/65 text-emerald-100 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                            : 'map-glass-btn-crystal text-white'
+                        }`}
+                        title={isEn ? 'Copy share link & summary' : 'کۆپیکردنی بەستەر و کورتە'}
+                      >
+                        {copiedSummary ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                        )}
+                        <span>
+                          {copiedSummary
+                            ? isEn
+                              ? 'Copied'
+                              : 'کۆپی کرا'
+                            : isEn
+                              ? 'Copy'
+                              : 'کۆپی'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
-          </aside>
+          </div>
         );
       })()}
 
       {/* 5. Bottom Timeline Slider Dock */}
       <div
-        className={`absolute z-30 pointer-events-auto flex-col items-center gap-1 transition-all ${
-          selectedFact && showQuickSummary
-            ? `hidden md:flex ${
-                isEn
-                  ? 'md:left-3 md:right-[405px] lg:right-[435px]'
-                  : 'md:right-3 md:left-[405px] lg:left-[435px]'
-              }`
-            : 'flex left-1.5 right-1.5 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-xl'
-        }`}
+        className="absolute z-30 pointer-events-auto flex flex-col items-center gap-1 transition-all left-1.5 right-1.5 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-xl"
         style={{
-          bottom: 'max(0.6rem, calc(env(safe-area-inset-bottom, 0px) + 0.35rem))',
+          bottom: 'max(4.55rem, calc(env(safe-area-inset-bottom, 0px) + 4.35rem))',
         }}
       >
         {/* Timeline Slider Component */}
@@ -2207,7 +2262,29 @@ const KurdishDarkLeafletMapInner: React.FC<Props> = ({
         {selectedFact && !showQuickSummary && (
           <button
             dir={dir}
-            onClick={() => setShowQuickSummary(true)}
+            onClick={() => {
+              const map = mapInstanceRef.current;
+              const lat = Number(selectedFact.lat);
+              const lng = Number(selectedFact.lng);
+              if (map && Number.isFinite(lat) && Number.isFinite(lng)) {
+                const currentZ = map.getZoom();
+                const targetZ = Math.max(currentZ, 7.5);
+                bubbleBaseZoomRef.current = targetZ;
+                const size = map.getSize();
+                const projected = map.project([lat, lng], targetZ);
+                const bubbleOffsetPx = Math.min(138, Math.max(88, Math.round(size.y * 0.17)));
+                const targetLatLng = map.unproject(
+                  L.point(projected.x, projected.y - bubbleOffsetPx),
+                  targetZ
+                );
+                map.flyTo(targetLatLng, targetZ, {
+                  animate: true,
+                  duration: 0.9,
+                  easeLinearity: 0.25,
+                });
+              }
+              setShowQuickSummary(true);
+            }}
             className="group relative flex items-center gap-2 px-3.5 py-2 rounded-2xl liquid-glass-btn shadow-lg cursor-pointer transition-all duration-200 active:scale-95 animate-fade-in text-start overflow-hidden"
             title={isEn ? 'Open topic inspector' : 'کردنەوەی زانیاریی شوێنی هەڵبژێردراو'}
           >

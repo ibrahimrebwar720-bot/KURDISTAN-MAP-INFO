@@ -15,39 +15,49 @@ import {
   Loader2,
   Sparkles,
   AlertCircle,
+  Send,
 } from 'lucide-react';
 import { FactItem } from '../data/kurdishHistoryData';
-import { PhotoSubmission } from '../types/history';
+import { PhotoSubmission, TopicSubmission } from '../types/history';
 import {
   approvePhotoSubmission,
   rejectPhotoSubmission,
   deletePhotoSubmission,
 } from '../services/firestoreHistoryService';
+import { SubmittedTopicsModal } from './SubmittedTopicsModal';
 import { kurdishSearchMatch } from '../utils/kurdishSearch';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatDigits } from '../utils/yearUtils';
+import { getOptimizedImageUrl } from '../utils/imageUtils';
 
 interface SubmittedPhotosModalProps {
   isOpen: boolean;
   onClose: () => void;
   submissions: PhotoSubmission[];
+  topicSubmissions?: TopicSubmission[];
   allFacts: FactItem[];
   onFactUpdated?: (updatedFact: FactItem) => void;
   onSelectFact?: (fact: FactItem) => void;
+  onImportTopicToEditor?: (submission: TopicSubmission) => void;
+  initialTab?: 'photos' | 'topics';
 }
 
 export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
   isOpen,
   onClose,
   submissions,
+  topicSubmissions = [],
   allFacts,
   onFactUpdated,
   onSelectFact,
+  onImportTopicToEditor,
+  initialTab = 'photos',
 }) => {
   const { language, isEn, dir } = useLanguage();
   const { colorMode } = useTheme();
   const isDark = colorMode === 'dark';
+  const [activeTab, setActiveTab] = useState<'photos' | 'topics'>(initialTab);
   const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('pending');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -65,8 +75,10 @@ export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
       setErrorMsg(null);
       setSuccessMsg(null);
       setPreviewImage(null);
+    } else {
+      setActiveTab(initialTab);
     }
-  }, [isOpen]);
+  }, [isOpen, initialTab]);
 
   useEffect(() => {
     return () => {
@@ -90,6 +102,8 @@ export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
   });
 
   const pendingCount = submissions.filter((s) => s.status === 'pending').length;
+  const pendingTopicsCount = topicSubmissions.filter((s) => s.status === 'pending').length;
+  const totalPendingCount = pendingCount + pendingTopicsCount;
 
   const handleCopyUrl = async (submission: PhotoSubmission) => {
     try {
@@ -217,9 +231,9 @@ export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className={`text-base sm:text-lg font-black font-heading ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                  {isEn ? 'Submitted Photos' : 'وێنە نێردراوەکان'}
+                  {isEn ? 'Submitted Photos & Topics' : 'وێنە و بابەتە نێردراوەکان'}
                 </h2>
-                {pendingCount > 0 && (
+                {totalPendingCount > 0 && (
                   <span
                     className={`px-2 py-0.5 rounded-[3px] border text-[10px] font-mono font-bold ${
                       isDark
@@ -227,14 +241,14 @@ export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
                         : 'bg-amber-100 text-amber-900 border-amber-300'
                     }`}
                   >
-                    {formatDigits(pendingCount, language)} {isEn ? 'Pending' : 'چاوەڕوانکراو'}
+                    {formatDigits(totalPendingCount, language)} {isEn ? 'Pending' : 'چاوەڕوانکراو'}
                   </span>
                 )}
               </div>
               <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
                 {isEn
-                  ? 'Review and approve historical photograph links submitted by visitors'
-                  : 'پێداچوونەوە و پەسەندکردنی ئەو وێنانەی کە لەلایەن بەکارهێنەرانەوە نێردراون'}
+                  ? 'Admin moderation queue for visitor-submitted photos and topics'
+                  : 'پێداچوونەوە و پەسەندکردن یان ڕەتکردنەوەی وێنە و بابەتە نێردراوەکان (تەنها بۆ ئەدمین)'}
               </p>
             </div>
           </div>
@@ -250,6 +264,81 @@ export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
             title={isEn ? 'Close' : 'داخستن'}
           >
             <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Primary Category Tabs: Submitted Photos | Submitted Topics */}
+        <div
+          className={`relative z-10 px-5 py-2.5 border-b grid grid-cols-2 gap-2 shrink-0 ${
+            isDark ? 'border-white/10 bg-white/[0.02]' : 'border-slate-200 bg-[#f6f4ee]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab('photos')}
+            className={`min-h-[38px] px-3 py-1.5 rounded-[4px] text-xs font-extrabold border flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              activeTab === 'photos'
+                ? isDark
+                  ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-sm'
+                  : 'bg-amber-700 text-white border-amber-800 shadow-xs preserve-contrast'
+                : isDark
+                ? 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border-white/10'
+                : 'bg-white hover:bg-stone-50 text-slate-700 border-slate-300'
+            }`}
+          >
+            <Images className="w-4 h-4 shrink-0" />
+            <span>{isEn ? 'Submitted Photos' : 'وێنە نێردراوەکان'}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-[3px] text-[10px] font-bold tabular-nums ${
+                activeTab === 'photos'
+                  ? isDark
+                    ? 'bg-slate-950/20 text-slate-950'
+                    : 'bg-white/25 text-white'
+                  : pendingCount > 0
+                  ? isDark
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'bg-amber-100 text-amber-900'
+                  : isDark
+                  ? 'bg-white/10 text-slate-400'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              {formatDigits(pendingCount > 0 ? pendingCount : submissions.length, language)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('topics')}
+            className={`min-h-[38px] px-3 py-1.5 rounded-[4px] text-xs font-extrabold border flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              activeTab === 'topics'
+                ? isDark
+                  ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-sm'
+                  : 'bg-amber-700 text-white border-amber-800 shadow-xs preserve-contrast'
+                : isDark
+                ? 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border-white/10'
+                : 'bg-white hover:bg-stone-50 text-slate-700 border-slate-300'
+            }`}
+          >
+            <Send className="w-4 h-4 shrink-0" />
+            <span>{isEn ? 'Submitted Topics' : 'بابەتە نێردراوەکان'}</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-[3px] text-[10px] font-bold tabular-nums ${
+                activeTab === 'topics'
+                  ? isDark
+                    ? 'bg-slate-950/20 text-slate-950'
+                    : 'bg-white/25 text-white'
+                  : pendingTopicsCount > 0
+                  ? isDark
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'bg-amber-100 text-amber-900'
+                  : isDark
+                  ? 'bg-white/10 text-slate-400'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              {formatDigits(pendingTopicsCount > 0 ? pendingTopicsCount : topicSubmissions.length, language)}
+            </span>
           </button>
         </div>
 
@@ -297,6 +386,16 @@ export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
           </div>
         )}
 
+        {activeTab === 'topics' ? (
+          <SubmittedTopicsModal
+            embedded
+            isOpen={isOpen}
+            onClose={onClose}
+            submissions={topicSubmissions}
+            onImportToEditor={onImportTopicToEditor || (() => {})}
+          />
+        ) : (
+        <>
         {/* Filter Tabs & Search Bar */}
         <div
           className={`relative z-10 px-5 pt-3 pb-2 border-b flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 shrink-0 ${
@@ -441,7 +540,7 @@ export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
                         title={isEn ? 'Click to view full size' : 'داگرە بۆ بینینی تەواوی قەبارەی وێنە'}
                       >
                         <img
-                          src={item.imageUrl}
+                          src={getOptimizedImageUrl(item.imageUrl, 'thumb')}
                           alt={item.factName}
                           className="w-full h-full object-cover group-hover/img:scale-105 transition-transform duration-300"
                           loading="lazy"
@@ -695,6 +794,8 @@ export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
             {isEn ? 'Close' : 'داخستن'}
           </button>
         </div>
+        </>
+        )}
       </div>
 
       {/* Full Image Preview Lightbox */}
@@ -705,7 +806,7 @@ export const SubmittedPhotosModal: React.FC<SubmittedPhotosModalProps> = ({
         >
           <div className="relative max-w-4xl max-h-[90vh]">
             <img
-              src={previewImage}
+              src={getOptimizedImageUrl(previewImage, 'full')}
               alt={isEn ? 'Full photo preview' : 'پێشبینینی گەورەی وێنە'}
               className="max-h-[85vh] max-w-full rounded-[4px] object-contain border border-white/20 shadow-2xl"
             />

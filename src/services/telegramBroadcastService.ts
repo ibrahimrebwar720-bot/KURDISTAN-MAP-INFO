@@ -1,4 +1,5 @@
 import type { AppLanguage } from '../context/LanguageContext';
+import { getAdminAuthIdToken } from './firebase';
 
 export interface BroadcastAuthStatus {
   ok: boolean;
@@ -83,6 +84,11 @@ export function clearInMemoryBroadcastToken(): void {
   inMemoryBroadcastToken = null;
 }
 
+export async function resolveAdminBearerToken(): Promise<string | null> {
+  if (inMemoryBroadcastToken) return inMemoryBroadcastToken;
+  return await getAdminAuthIdToken();
+}
+
 export async function fetchBroadcastAuthStatus(): Promise<BroadcastAuthStatus> {
   const res = await fetch('/api/telegram/broadcast-auth', {
     method: 'GET',
@@ -104,9 +110,13 @@ export async function authenticateBroadcastAdmin(
   passcode: string,
   action: 'login' | 'claim' = 'login'
 ): Promise<{ token: string; mode: 'env' | 'claimed' }> {
+  const idToken = await getAdminAuthIdToken();
   const res = await fetch('/api/telegram/broadcast-auth', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+    },
     body: JSON.stringify({ passcode: passcode.trim(), action }),
   });
   const data = (await res.json().catch(() => ({}))) as {
@@ -177,7 +187,7 @@ export async function broadcastNewTopicToTelegram(
   broadcastKind: 'new' | 'existing' = 'new',
   factSnapshot?: BroadcastTopicSnapshot
 ): Promise<BroadcastTopicResult> {
-  const token = getInMemoryBroadcastToken();
+  const token = await resolveAdminBearerToken();
   if (!token) {
     const err = new Error('Admin broadcast session not unlocked.') as Error & { status?: number };
     err.status = 401;
@@ -224,5 +234,165 @@ export async function broadcastNewTopicToTelegram(
     sentGroups: Number(data.sentGroups || 0),
     totalSent: Number(data.totalSent || 0),
     failed: Number(data.failed || 0),
+  };
+}
+
+export interface TelegramConnectionStatus {
+  ok: boolean;
+  botConfigured: boolean;
+  tokenValid: boolean;
+  tokenError: string;
+  webhookSecretConfigured: boolean;
+  storageEngine: string;
+  pollingActive: boolean;
+  currentOrigin: string;
+  isPreviewOrigin: boolean;
+  bot: {
+    id: number;
+    username: string;
+    firstName: string;
+  } | null;
+  webhook: {
+    url: string;
+    pendingUpdateCount: number;
+    lastErrorMessage: string;
+  } | null;
+}
+
+export async function fetchTelegramConnectionStatus(): Promise<TelegramConnectionStatus> {
+  const token = await resolveAdminBearerToken();
+  if (!token) {
+    const err = new Error('Admin broadcast session not unlocked.') as Error & { status?: number };
+    err.status = 401;
+    throw err;
+  }
+  const res = await fetch('/api/telegram/status', {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<TelegramConnectionStatus> & {
+    error?: string;
+    code?: string;
+  };
+  if (res.status === 401) {
+    clearInMemoryBroadcastToken();
+  }
+  if (!res.ok) {
+    const err = new Error(data?.error || 'Failed to fetch Telegram bot status.') as Error & {
+      status?: number;
+      code?: string;
+    };
+    err.status = res.status;
+    err.code = data?.code;
+    throw err;
+  }
+  return {
+    ok: Boolean(data.ok),
+    botConfigured: Boolean(data.botConfigured),
+    tokenValid: Boolean(data.tokenValid),
+    tokenError: String(data.tokenError || ''),
+    webhookSecretConfigured: Boolean(data.webhookSecretConfigured),
+    storageEngine: String(data.storageEngine || 'memory'),
+    pollingActive: Boolean(data.pollingActive),
+    currentOrigin: String(data.currentOrigin || ''),
+    isPreviewOrigin: Boolean(data.isPreviewOrigin),
+    bot: data.bot || null,
+    webhook: data.webhook || null,
+  };
+}
+
+export async function connectTelegramWebhook(publicOrigin?: string): Promise<{
+  ok: boolean;
+  webhookUrl: string;
+  webhookProtectedBySecret: boolean;
+  commandsConfigured: boolean;
+  menuButtonConfigured: boolean;
+}> {
+  const token = await resolveAdminBearerToken();
+  if (!token) {
+    const err = new Error('Admin broadcast session not unlocked.') as Error & { status?: number };
+    err.status = 401;
+    throw err;
+  }
+  const res = await fetch('/api/telegram/setup', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(publicOrigin?.trim() ? { publicOrigin: publicOrigin.trim() } : {}),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    webhookUrl?: string;
+    webhookProtectedBySecret?: boolean;
+    commandsConfigured?: boolean;
+    menuButtonConfigured?: boolean;
+    error?: string;
+    code?: string;
+  };
+  if (res.status === 401) {
+    clearInMemoryBroadcastToken();
+  }
+  if (!res.ok || !data?.ok) {
+    const err = new Error(data?.error || 'Failed to connect Telegram webhook.') as Error & {
+      status?: number;
+      code?: string;
+    };
+    err.status = res.status;
+    err.code = data?.code;
+    throw err;
+  }
+  return {
+    ok: true,
+    webhookUrl: String(data.webhookUrl || ''),
+    webhookProtectedBySecret: Boolean(data.webhookProtectedBySecret),
+    commandsConfigured: Boolean(data.commandsConfigured),
+    menuButtonConfigured: Boolean(data.menuButtonConfigured),
+  };
+}
+
+export async function toggleTelegramPolling(action: 'start' | 'stop'): Promise<{
+  ok: boolean;
+  pollingActive: boolean;
+}> {
+  const token = await resolveAdminBearerToken();
+  if (!token) {
+    const err = new Error('Admin broadcast session not unlocked.') as Error & { status?: number };
+    err.status = 401;
+    throw err;
+  }
+  const res = await fetch('/api/telegram/polling', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ action }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    pollingActive?: boolean;
+    error?: string;
+    code?: string;
+  };
+  if (res.status === 401) {
+    clearInMemoryBroadcastToken();
+  }
+  if (!res.ok || !data?.ok) {
+    const err = new Error(data?.error || 'Failed to update polling state.') as Error & {
+      status?: number;
+      code?: string;
+    };
+    err.status = res.status;
+    err.code = data?.code;
+    throw err;
+  }
+  return {
+    ok: true,
+    pollingActive: Boolean(data.pollingActive),
   };
 }

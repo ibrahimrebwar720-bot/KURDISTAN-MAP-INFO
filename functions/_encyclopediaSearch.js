@@ -145,9 +145,21 @@ export function resolveSafePublicImageUrl(rawUrl) {
             cleanStr = cleanStr.includes('?') ? `${cleanStr}&raw=1` : `${cleanStr}?raw=1`;
           }
         } else {
-          const imgurMatch = cleanStr.match(/^https?:\/\/(?:www\.)?imgur\.com\/([a-zA-Z0-9]+)$/i);
-          if (imgurMatch && !['a', 'gallery', 't'].includes(imgurMatch[1])) {
-            cleanStr = `https://i.imgur.com/${imgurMatch[1]}.jpg`;
+          const megaModernMatch = cleanStr.match(
+            /^https?:\/\/(?:www\.)?(?:mega\.nz|mega\.co\.nz|mega\.io)\/(?:file|embed)\/([A-Za-z0-9_-]{4,24})(?:\/[^#?]*)?(?:\?[^#]*)?#([A-Za-z0-9_=-]{32,68})/i
+          );
+          const megaLegacyMatch = cleanStr.match(
+            /^https?:\/\/(?:www\.)?(?:mega\.nz|mega\.co\.nz|mega\.io)\/#!([A-Za-z0-9_-]{4,24})!([A-Za-z0-9_=-]{32,68})/i
+          );
+          if (megaModernMatch) {
+            cleanStr = `https://mega.nz/file/${megaModernMatch[1]}#${megaModernMatch[2].replace(/=+$/g, '')}`;
+          } else if (megaLegacyMatch) {
+            cleanStr = `https://mega.nz/file/${megaLegacyMatch[1]}#${megaLegacyMatch[2].replace(/=+$/g, '')}`;
+          } else {
+            const imgurMatch = cleanStr.match(/^https?:\/\/(?:www\.)?imgur\.com\/([a-zA-Z0-9]+)$/i);
+            if (imgurMatch && !['a', 'gallery', 't'].includes(imgurMatch[1])) {
+              cleanStr = `https://i.imgur.com/${imgurMatch[1]}.jpg`;
+            }
           }
         }
       }
@@ -297,42 +309,9 @@ export async function getEncyclopediaCatalog(lang = 'ckb', env = {}, options = {
     return memCached.items;
   }
 
-  // Try Cloudflare Edge Cache API if available so isolates share cache without hitting Firestore
-  const hasEdgeCache = typeof caches !== 'undefined' && caches && caches.default;
-  const edgeCacheKey = `https://kurdistan-bot-cache.internal/catalog-v1/${normalizedLang}`;
-  if (!forceRefresh && hasEdgeCache) {
-    try {
-      const edgeMatch = await caches.default.match(edgeCacheKey);
-      if (edgeMatch) {
-        const cachedItems = await edgeMatch.json();
-        if (Array.isArray(cachedItems) && cachedItems.length > 0) {
-          memoryCatalogCache.set(normalizedLang, { items: cachedItems, fetchedAt: now });
-          return cachedItems;
-        }
-      }
-    } catch {
-      // ignore edge cache read errors
-    }
-  }
-
   try {
     const items = await fetchCollectionFromFirestore(collectionName, env);
     memoryCatalogCache.set(normalizedLang, { items, fetchedAt: now });
-
-    if (hasEdgeCache && items.length > 0) {
-      try {
-        const cacheResp = new Response(JSON.stringify(items), {
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': 'public, max-age=1200',
-          },
-        });
-        await caches.default.put(edgeCacheKey, cacheResp);
-      } catch {
-        // ignore edge cache write errors
-      }
-    }
-
     return items;
   } catch (err) {
     // Serve stale in-memory cache if Firestore temporarily fails or hits quota
@@ -345,17 +324,9 @@ export async function getEncyclopediaCatalog(lang = 'ckb', env = {}, options = {
 
 export async function invalidateCatalogCache(lang) {
   const targets = lang === 'en' || lang === 'ckb' ? [lang] : ['ckb', 'en'];
-  const hasEdgeCache = typeof caches !== 'undefined' && caches && caches.default;
   for (const l of targets) {
     memoryCatalogCache.delete(l);
     memoryCollectionsCache.delete(l);
-    if (hasEdgeCache) {
-      try {
-        await caches.default.delete(`https://kurdistan-bot-cache.internal/catalog-v1/${l}`);
-      } catch {
-        // ignore edge cache delete error
-      }
-    }
   }
 }
 

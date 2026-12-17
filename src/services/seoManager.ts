@@ -76,7 +76,7 @@ function truncateText(text: string, maxLen: number): string {
 export interface DynamicSeoContext {
   detailFact?: FactItem | null;
   selectedProvinceId?: string;
-  activeView: 'hero' | 'map' | 'journey' | 'menu';
+  activeView: 'hero' | 'map' | 'menu' | 'sources' | 'submit';
   facts: FactItem[];
   language?: AppLanguage;
 }
@@ -220,7 +220,7 @@ export function updateDynamicSeo(ctx: DynamicSeoContext): void {
               '@type': 'ListItem',
               position: 2,
               name: eraTitle,
-              item: `${baseUrl}?view=journey${langSuffix}`,
+              item: `${baseUrl}?view=map${langSuffix}`,
             },
           ]
         : []),
@@ -358,35 +358,42 @@ export function updateDynamicSeo(ctx: DynamicSeoContext): void {
     return;
   }
 
-  // 3. View-level SEO (Journey / Menu / Map / Hero)
+  // 3. View-level SEO (Menu / Map / Hero)
   let title = isEn ? DEFAULT_TITLE_EN : DEFAULT_TITLE_CKB;
   let description = isEn ? DEFAULT_DESCRIPTION_EN : DEFAULT_DESCRIPTION_CKB;
   let canonicalUrl = homeCanonical;
   let extraGraph: Record<string, unknown>[] = [];
 
-  if (ctx.activeView === 'journey') {
+  if (ctx.activeView === 'sources') {
     title = isEn
-      ? `Info & Historical Eras of Kurdistan | ${brandShort}`
-      : `زانیاری و سەردەمە مێژووییەکانی کوردستان | ${brandShort}`;
+      ? `Sources & Bibliography | ${brandShort}`
+      : `سەرچاوە بەکارهاتووەکان | ${brandShort}`;
     description = isEn
-      ? 'Travel through the 5 historical eras of Kurdistan from ancient Zagros civilizations and the Median Empire to Kurdish emirates and modern republics.'
-      : 'گەشت بەناو ٥ سەردەمی مێژوویی کوردستاندا لە شارستانیەتی دێرینی زاگرۆس و ئیمپراتۆریەتی مادەوە تا میرنشینەکان و کۆمارە مۆدێرنەکان.';
-    canonicalUrl = `${baseUrl}?view=journey${langSuffix}`;
+      ? 'Historical references, books, manuscripts, and archives cited across Kurdistan Info Map.'
+      : 'لیستی سەرچاوە مێژووییەکان، کتێبەکان و ئەرشیفە بەکارهاتووەکان لە نەخشەی مێژوویی کوردستان.';
+    canonicalUrl = `${baseUrl}?view=sources${langSuffix}`;
     extraGraph = [
       {
-        '@type': 'ItemList',
-        name: isEn ? 'Historical Eras of Kurdistan' : 'سەردەمە مێژووییەکانی کوردستان',
-        numberOfItems: ERAS.length,
-        itemListElement: ERAS.map((era, index) => ({
-          '@type': 'ListItem',
-          position: index + 1,
-          item: {
-            '@type': 'HistoricalEvent',
-            name: isEn ? era.titleEn : era.title,
-            description: isEn ? era.descriptionEn : era.description,
-            temporalCoverage: isEn ? era.rangeEn : era.range,
-          },
-        })),
+        '@type': 'CollectionPage',
+        name: isEn ? 'Historical Sources & Bibliography' : 'پێڕستی سەرچاوە مێژووییەکان',
+        description,
+        url: canonicalUrl,
+      },
+    ];
+  } else if (ctx.activeView === 'submit') {
+    title = isEn
+      ? `Send a Topic | ${brandShort}`
+      : `ناردنی بابەت | ${brandShort}`;
+    description = isEn
+      ? 'Contribute a historical topic to Kurdistan Info Map by link or text, with an optional image URL and contributor name.'
+      : 'ناردنی بابەتی مێژوویی بە لینک یان تێکست لەگەڵ لینکی وێنە و ناوی کەسی بۆ نەخشەی مێژوویی کوردستان.';
+    canonicalUrl = `${baseUrl}?view=submit${langSuffix}`;
+    extraGraph = [
+      {
+        '@type': 'WebPage',
+        name: isEn ? 'Send a Topic' : 'ناردنی بابەت',
+        description,
+        url: canonicalUrl,
       },
     ];
   } else if (ctx.activeView === 'menu') {

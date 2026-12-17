@@ -20,7 +20,6 @@ import {
   Images,
   Link2,
   Plus,
-  Share2,
   ImagePlus,
   Languages,
   Loader2,
@@ -43,6 +42,7 @@ import { useTheme } from '../context/ThemeContext';
 import { translateFactToEnglishDetailed, formatTranslationError } from '../services/aiTranslationService';
 import { loadKurdishFactsFromCloud } from '../services/firestoreHistoryService';
 import { findDuplicateNotesOwnerForFact } from '../utils/factConsistency';
+import { getCleanLocationLabel } from '../data/kurdishProvincesData';
 
 interface Props {
   fact: FactItem | null;
@@ -298,33 +298,10 @@ export const FactDetailModal: React.FC<Props> = ({
       >
         {/* Header row */}
         <div
-          className={`relative z-10 flex flex-wrap items-center justify-between gap-2.5 border-b pb-3.5 mb-3.5 ${
+          className={`relative z-10 flex flex-wrap items-center justify-end gap-2.5 border-b pb-3.5 mb-3.5 ${
             isDark ? 'border-white/[0.08]' : 'border-slate-200'
           }`}
         >
-          <div className="flex items-center gap-2.5">
-            <div
-              className={`w-8 h-8 rounded-xl border flex items-center justify-center shadow-xs shrink-0 ${
-                isDark
-                  ? 'bg-white/[0.06] border-white/[0.1] text-amber-400'
-                  : 'bg-amber-100 border-amber-300 text-amber-800'
-              }`}
-            >
-              <MapPin className="w-4 h-4" />
-            </div>
-            <div
-              className={`text-xs font-mono font-medium ${
-                isDark ? 'text-amber-300/90' : 'text-amber-900'
-              }`}
-              dir="ltr"
-            >
-              <span>
-                {Number.isFinite(fact.lat) ? fact.lat.toFixed(2) : '36.80'}° N,{' '}
-                {Number.isFinite(fact.lng) ? fact.lng.toFixed(2) : '44.50'}° E
-              </span>
-            </div>
-          </div>
-
           <div className="flex flex-wrap items-center gap-2">
             {/* Shareable Direct Web Link Button */}
             <button
@@ -531,52 +508,45 @@ export const FactDetailModal: React.FC<Props> = ({
             >
               {fact.name}
             </h3>
+            {/* Single-row Metadata: Location · Year (or Time/Century if Year is missing) */}
             <div
-              className={`flex items-center gap-1.5 mt-1.5 text-xs font-medium ${
-                isDark ? 'text-amber-300/90' : 'text-amber-900'
+              className={`flex flex-wrap items-center gap-x-2.5 gap-y-1.5 mt-2 text-xs ${
+                isDark ? 'text-slate-300' : 'text-slate-700'
               }`}
             >
-              <Compass className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
-              <span>
-                {isEn ? 'Location:' : 'پێگەی جوگرافی:'} {fact.desc}
-              </span>
-            </div>
+              <div
+                className={`flex items-center gap-1.5 font-medium ${
+                  isDark ? 'text-amber-300/90' : 'text-amber-900'
+                }`}
+              >
+                <Compass className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
+                <span>
+                  {isEn ? 'Location:' : 'شوێن:'} {getCleanLocationLabel(fact, language)}
+                </span>
+              </div>
 
-            {/* Unboxed Metadata: Century · Year · Era */}
-            <div
-              className={`flex flex-wrap items-center gap-2 mt-2.5 text-xs ${
-                isDark ? 'text-slate-400' : 'text-slate-600'
-              }`}
-            >
-              {fact.century && (
-                <div
-                  className={`flex items-center gap-1 font-medium ${
-                    isDark ? 'text-slate-300' : 'text-slate-700'
-                  }`}
-                >
-                  <Hourglass className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
-                  <span>{fact.century}</span>
-                </div>
-              )}
-              {fact.year && (
+              {(fact.year?.trim() || fact.century?.trim()) && (
                 <>
                   <span aria-hidden="true" className={`font-mono ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>·</span>
-                  <div
-                    className={`flex items-center gap-1 font-mono tabular-nums font-bold ${
-                      isDark ? 'text-amber-300' : 'text-amber-900'
-                    }`}
-                  >
-                    <Calendar className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
-                    <span>{fact.year}</span>
-                  </div>
-                </>
-              )}
-              {fact.eraName && (
-                <>
-                  <span aria-hidden="true" className={`font-mono ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>·</span>
-                  <span className={`text-xs font-semibold ${isDark ? 'text-slate-400' : 'text-slate-700'}`}>
-                    {fact.eraName}
-                  </span>
+                  {fact.year?.trim() ? (
+                    <div
+                      className={`flex items-center gap-1 font-mono tabular-nums font-bold ${
+                        isDark ? 'text-amber-300' : 'text-amber-900'
+                      }`}
+                    >
+                      <Calendar className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
+                      <span>{fact.year.trim()}</span>
+                    </div>
+                  ) : (
+                    <div
+                      className={`flex items-center gap-1 font-medium ${
+                        isDark ? 'text-slate-300' : 'text-slate-700'
+                      }`}
+                    >
+                      <Hourglass className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
+                      <span>{fact.century?.trim()}</span>
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -788,7 +758,7 @@ export const FactDetailModal: React.FC<Props> = ({
             >
               <BookOpen className="w-3.5 h-3.5" />
               <span>
-                {isEn ? 'Historical & Archaeological Overview:' : 'پوختەی مێژوویی و شوێنەواری:'}
+                {isEn ? 'Summary:' : 'پوختە:'}
               </span>
             </h4>
             <p className="whitespace-pre-line leading-relaxed font-normal">{fact.fullText}</p>
@@ -1203,8 +1173,8 @@ export const FactDetailModal: React.FC<Props> = ({
                 <FileText className={`w-4 h-4 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
                 <span>
                   {isEn
-                    ? 'Additional Notes, Manuscripts & Sources'
-                    : 'زانیاریی زیاتر، دەستنووس و سەرچاوەکان'}
+                    ? 'Additional Notes'
+                    : 'زانیاریی زیاتر'}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -1387,35 +1357,6 @@ export const FactDetailModal: React.FC<Props> = ({
             >
               <MapPin className="w-3.5 h-3.5" />
               <span>{isEn ? 'Show on Map' : 'نیشاندان لە نەخشە'}</span>
-            </button>
-
-            <button
-              onClick={handleCopyDirectUrl}
-              className={`px-3 py-2 rounded-xl border transition-all flex items-center gap-1.5 text-xs font-bold cursor-pointer ${
-                copiedUrl
-                  ? isDark
-                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                    : 'bg-emerald-100 text-emerald-800 border-emerald-400'
-                  : isDark
-                  ? 'liquid-glass-btn text-amber-300 hover:text-white border-white/10'
-                  : 'bg-slate-100 hover:bg-amber-50 text-amber-900 border-slate-300'
-              }`}
-              title={isEn ? 'Copy direct link for this topic' : 'کۆپیکردنی بەستەری وێب بۆ ئەم بابەتە'}
-            >
-              {copiedUrl ? (
-                <Check className={`w-3.5 h-3.5 ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`} />
-              ) : (
-                <Share2 className={`w-3.5 h-3.5 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
-              )}
-              <span>
-                {copiedUrl
-                  ? isEn
-                    ? 'Link Copied'
-                    : 'بەستەر کۆپیکرا'
-                  : isEn
-                  ? 'Share Link'
-                  : 'بەستەری بابەت'}
-              </span>
             </button>
 
             <button

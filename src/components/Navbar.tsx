@@ -1,24 +1,29 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   Home,
   Map,
   BookOpen,
-  History,
-  Sun,
-  Moon,
   Globe,
   SlidersHorizontal,
+  Library,
+  Send,
+  Camera,
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { TabBarThreadMorph, TabMorphTransition } from './TabBarThreadMorph';
 
-export type AppWorkspaceView = 'hero' | 'map' | 'menu' | 'journey';
+export type AppWorkspaceView = 'hero' | 'map' | 'menu' | 'sources' | 'submit';
 
 interface Props {
   activeView: AppWorkspaceView;
   onSelectView: (view: AppWorkspaceView) => void;
   onOpenHero: () => void;
   onOpenSettings: () => void;
+  cameraMouseEnabled?: boolean;
+  onToggleCameraMouse?: () => void;
+  morphTransition?: TabMorphTransition | null;
+  onMorphComplete?: (id: number) => void;
   factsCount?: number;
   // Backward-compatible optional props if referenced elsewhere
   onOpenMenu?: () => void;
@@ -26,52 +31,31 @@ interface Props {
 }
 
 const KURD_MAP_ICON = '/pwa-192x192.png';
+const noopComplete = () => {};
 
 const NavbarInner: React.FC<Props> = ({
-  activeView,
-  onSelectView,
   onOpenHero,
   onOpenSettings,
+  cameraMouseEnabled = false,
+  onToggleCameraMouse,
 }) => {
   const { language, isEn, dir, toggleLanguage } = useLanguage();
-  const { colorMode, toggleColorMode } = useTheme();
+  const { colorMode } = useTheme();
   const isDark = colorMode === 'dark';
-
-  const navItems: {
-    id: AppWorkspaceView;
-    label: string;
-    labelEn: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }[] = [
-    { id: 'hero', label: 'سەرەکی', labelEn: 'Home', icon: Home },
-    { id: 'map', label: 'نەخشە', labelEn: 'Map', icon: Map },
-    { id: 'menu', label: 'ئەرشیف', labelEn: 'Directory', icon: BookOpen },
-    { id: 'journey', label: 'زانیاری', labelEn: 'Info', icon: History },
-  ];
-
-  const handleTabClick = (viewId: AppWorkspaceView) => {
-    if (viewId === 'hero') {
-      onOpenHero();
-    } else {
-      onSelectView(viewId);
-    }
-  };
 
   return (
     <header
       dir={dir}
-      className={`relative z-40 shrink-0 border-b transition-colors ${
-        isDark
-          ? 'bg-[#090d18] border-white/10 text-slate-100 shadow-md'
-          : 'bg-white border-slate-200 text-slate-900 shadow-xs'
+      className={`clear-glass-header absolute top-0 inset-x-0 z-40 transition-colors ${
+        isDark ? 'preserve-contrast text-white' : 'text-slate-900'
       }`}
     >
-      <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 h-12 sm:h-13 flex items-center justify-between gap-3 md:gap-8">
-        {/* Zone 1: Brand Mark (Returns Home) */}
+      <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 h-11 sm:h-12 flex items-center justify-between gap-3">
+        {/* Brand Mark (Returns Home) */}
         <button
           type="button"
           onClick={onOpenHero}
-          className="flex items-center gap-2.5 shrink-0 cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-lg py-1 pe-1.5"
+          className="flex items-center gap-2.5 shrink-0 cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded-lg py-1 pe-1.5"
           title={isEn ? 'Back to Home Page' : 'گەڕانەوە بۆ پەڕەی سەرەکی'}
         >
           <img
@@ -90,104 +74,69 @@ const NavbarInner: React.FC<Props> = ({
           </span>
         </button>
 
-        {/* Zone 2: Desktop Unified Navigation Tabs (including explicit Home return tab) */}
-        <nav
-          aria-label={isEn ? 'Main Navigation' : 'بەشە سەرەکییەکان'}
-          className="hidden md:flex items-center gap-1 lg:gap-2 overflow-x-auto scrollbar-none"
-        >
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeView === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleTabClick(item.id)}
-                className={`relative flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs lg:text-[13px] font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? isDark
-                      ? 'text-amber-300 bg-amber-500/12'
-                      : 'text-amber-900 bg-amber-100/80'
-                    : isDark
-                    ? 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
-                    : 'text-slate-600 hover:text-slate-950 hover:bg-slate-100'
-                }`}
-              >
-                <Icon
-                  className={`w-4 h-4 shrink-0 ${
-                    isActive
-                      ? isDark
-                        ? 'text-amber-400'
-                        : 'text-amber-700'
-                      : 'opacity-80'
-                  }`}
-                />
-                <span>{isEn ? item.labelEn : item.label}</span>
-                {isActive && (
-                  <span
-                    className={`absolute bottom-0 inset-x-2.5 h-0.5 rounded-full ${
-                      isDark ? 'bg-amber-400' : 'bg-amber-600'
-                    }`}
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Zone 3: Quick Comfort Controls */}
+        {/* Quick Comfort Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={toggleColorMode}
-            className={`h-9 w-9 sm:w-auto sm:px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              isDark
-                ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-amber-300'
-                : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-amber-800'
-            }`}
-            title={
-              isDark
-                ? isEn
-                  ? 'Switch to Light Mode'
-                  : 'گۆڕین بۆ دۆخی ڕووناک'
-                : isEn
-                ? 'Switch to Dark Mode'
-                : 'گۆڕین بۆ دۆخی تاریک'
-            }
-            aria-label={isDark ? 'Light mode' : 'Dark mode'}
-          >
-            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            <span className="hidden xl:inline">
-              {isDark ? (isEn ? 'Light' : 'ڕووناک') : isEn ? 'Dark' : 'تاریک'}
-            </span>
-          </button>
+          {onToggleCameraMouse && (
+            <button
+              type="button"
+              onClick={onToggleCameraMouse}
+              aria-pressed={cameraMouseEnabled}
+              className={`h-9 px-2.5 flex items-center gap-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                cameraMouseEnabled
+                  ? isDark
+                    ? 'bg-amber-400 border-amber-300 text-slate-950'
+                    : 'bg-amber-700 border-amber-800 text-white preserve-contrast'
+                  : isDark
+                  ? 'bg-white/10 hover:bg-white/20 border-white/20 text-white'
+                  : 'bg-white/60 hover:bg-white/85 border-slate-900/15 text-slate-900'
+              }`}
+              title={
+                isEn
+                  ? 'Control mouse cursor with camera & finger pinch'
+                  : 'کۆنترۆڵکردنی ماوس بە کامێرا و جوڵەی پەنجە'
+              }
+            >
+              <Camera
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  cameraMouseEnabled
+                    ? 'text-current'
+                    : isDark
+                    ? 'text-amber-300'
+                    : 'text-amber-700'
+                }`}
+              />
+              <span className="hidden xs:inline">
+                {isEn ? (cameraMouseEnabled ? 'Cam ON' : 'Cam Mouse') : cameraMouseEnabled ? 'ماوس کامێرا ON' : 'ماوس کامێرا'}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
             onClick={toggleLanguage}
             className={`h-9 px-2.5 flex items-center gap-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               isDark
-                ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-slate-200 hover:text-white'
-                : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800 hover:text-slate-950'
+                ? 'bg-white/10 hover:bg-white/20 border-white/20 text-white'
+                : 'bg-white/60 hover:bg-white/85 border-slate-900/15 text-slate-900'
             }`}
             title={language === 'en' ? 'گۆڕین بۆ زمانی کوردی سۆرانی' : 'Switch to English'}
           >
-            <Globe className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-400' : 'text-amber-700'}`} />
+            <Globe className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-300' : 'text-amber-700'}`} />
             <span className="font-mono">{isEn ? 'کوردی' : 'EN'}</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenSettings}
-            className={`h-9 px-3 flex items-center gap-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`h-9 w-9 flex items-center justify-center rounded-lg border transition-colors cursor-pointer shrink-0 ${
               isDark
-                ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/35 text-amber-200 hover:text-white'
-                : 'bg-amber-600 hover:bg-amber-700 border-amber-700 text-white preserve-contrast'
+                ? 'bg-white/10 hover:bg-white/20 border-white/20 text-amber-300 hover:text-white'
+                : 'bg-white/60 hover:bg-white/85 border-slate-900/15 text-amber-700 hover:text-amber-900'
             }`}
             title={isEn ? 'Settings, Themes & Map Styles' : 'ڕێکخستنەکان، ڕووکار و شێوازی نەخشە'}
+            aria-label={isEn ? 'Settings' : 'ڕێکخستنەکان'}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">{isEn ? 'Settings' : 'ڕێکخستنەکان'}</span>
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
           </button>
         </div>
       </div>
@@ -201,10 +150,25 @@ const MobileBottomNavInner: React.FC<{
   activeView: AppWorkspaceView;
   onSelectView: (view: AppWorkspaceView) => void;
   onOpenHero: () => void;
-}> = ({ activeView, onSelectView, onOpenHero }) => {
+  onOpenSources?: () => void;
+  morphTransition?: TabMorphTransition | null;
+  onMorphComplete?: (id: number) => void;
+  forceDark?: boolean;
+}> = ({
+  activeView,
+  onSelectView,
+  onOpenHero,
+  onOpenSources,
+  morphTransition = null,
+  onMorphComplete = noopComplete,
+  forceDark = false,
+}) => {
   const { isEn, dir } = useLanguage();
   const { colorMode } = useTheme();
-  const isDark = colorMode === 'dark';
+  const isDark = forceDark || colorMode === 'dark';
+
+  const navRef = useRef<HTMLElement | null>(null);
+  const iconSlotRefs = useRef<Partial<Record<AppWorkspaceView, HTMLSpanElement | null>>>({});
 
   const navItems: {
     id: AppWorkspaceView;
@@ -215,47 +179,107 @@ const MobileBottomNavInner: React.FC<{
     { id: 'hero', label: 'سەرەکی', labelEn: 'Home', icon: Home },
     { id: 'map', label: 'نەخشە', labelEn: 'Map', icon: Map },
     { id: 'menu', label: 'ئەرشیف', labelEn: 'Archive', icon: BookOpen },
-    { id: 'journey', label: 'زانیاری', labelEn: 'Info', icon: History },
+    { id: 'sources', label: 'سەرچاوە', labelEn: 'Sources', icon: Library },
+    { id: 'submit', label: 'ناردنی بابەت', labelEn: 'Send Topic', icon: Send },
   ];
 
   return (
     <nav
+      ref={navRef}
       dir={dir}
-      aria-label={isEn ? 'Mobile Navigation' : 'ڕێنیشاندەری مۆبایل'}
-      className={`md:hidden shrink-0 z-40 border-t px-1 py-1 grid grid-cols-4 gap-0.5 ${
-        isDark
-          ? 'bg-[#090d18] border-white/10 text-slate-300'
-          : 'bg-white border-slate-200 text-slate-700'
+      aria-label={isEn ? 'Main Navigation' : 'بەشە سەرەکییەکان'}
+      className={`clear-glass-nav absolute bottom-0 inset-x-0 z-40 w-full transition-colors overflow-visible ${
+        isDark ? 'preserve-contrast text-white' : 'text-slate-900'
       }`}
-      style={{ paddingBottom: 'max(0.25rem, env(safe-area-inset-bottom))' }}
+      style={{ paddingBottom: 'max(0.35rem, env(safe-area-inset-bottom))' }}
     >
-      {navItems.map((item) => {
-        const Icon = item.icon;
-        const isActive = activeView === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => (item.id === 'hero' ? onOpenHero() : onSelectView(item.id))}
-            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-bold transition-colors cursor-pointer px-1 ${
-              isActive
-                ? isDark
-                  ? 'text-amber-300 bg-amber-500/15'
-                  : 'text-amber-900 bg-amber-100'
-                : isDark
-                ? 'text-slate-400 hover:text-white'
-                : 'text-slate-600 hover:text-slate-950'
-            }`}
-          >
-            <Icon className={`w-4 h-4 shrink-0 ${isActive ? (isDark ? 'text-amber-400' : 'text-amber-700') : ''}`} />
-            <span className="truncate max-w-full leading-tight">
-              {isEn ? item.labelEn : item.label}
-            </span>
-          </button>
-        );
-      })}
+      <div className="w-full max-w-3xl mx-auto px-1.5 sm:px-6 pt-1.5 pb-1 grid grid-cols-5 sm:flex sm:items-center sm:justify-center gap-0.5 sm:gap-2.5">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const isActive = activeView === item.id;
+          const isMorphingIntoTab = Boolean(
+            morphTransition && morphTransition.to === item.id
+          );
+          const handleTabClick = () => {
+            if (item.id === 'hero') {
+              onOpenHero();
+            } else if (item.id === 'sources' && onOpenSources) {
+              onOpenSources();
+            } else {
+              onSelectView(item.id);
+            }
+          };
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={isActive ? 'page' : undefined}
+              onClick={handleTabClick}
+              title={
+                item.id === 'sources'
+                  ? isEn
+                    ? 'Sources & Bibliography'
+                    : 'سەرچاوە بەکارهاتووەکان'
+                  : item.id === 'submit'
+                  ? isEn
+                    ? 'Send a Topic'
+                    : 'ناردنی بابەت'
+                  : undefined
+              }
+              className={`relative min-h-[44px] sm:min-h-[40px] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 px-1 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-[10px] xs:text-[11px] sm:text-[13px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/75 ${
+                isActive
+                  ? isDark
+                    ? 'text-amber-300 bg-white/15 border border-white/25'
+                    : 'text-amber-900 bg-slate-900/10 border border-slate-900/15'
+                  : isDark
+                  ? 'text-white/85 hover:text-white hover:bg-white/15'
+                  : 'text-slate-800 hover:text-slate-950 hover:bg-white/55'
+              }`}
+            >
+              <span
+                ref={(el) => {
+                  iconSlotRefs.current[item.id] = el;
+                }}
+                className="relative w-4 h-4 shrink-0 inline-flex items-center justify-center"
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 transition-opacity duration-150 ${
+                    isMorphingIntoTab
+                      ? 'opacity-0'
+                      : isActive
+                      ? isDark
+                        ? 'text-amber-300 opacity-100'
+                        : 'text-amber-700 opacity-100'
+                      : 'opacity-90'
+                  }`}
+                />
+              </span>
+              <span className="truncate max-w-full leading-tight">
+                {isEn ? item.labelEn : item.label}
+              </span>
+              {isActive && (
+                <span
+                  className={`hidden sm:block absolute bottom-0 inset-x-2.5 h-0.5 rounded-full ${
+                    isDark ? 'bg-amber-400' : 'bg-amber-600'
+                  }`}
+                />
+              )}
+            </button>
+          );
+        })}
+
+      </div>
+
+      <TabBarThreadMorph
+        transition={morphTransition}
+        navRef={navRef}
+        iconSlotRefs={iconSlotRefs}
+        onComplete={onMorphComplete}
+        forceDark={forceDark}
+      />
     </nav>
   );
 };
 
 export const MobileBottomNav = React.memo(MobileBottomNavInner);
+

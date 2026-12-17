@@ -8,7 +8,7 @@ import {
   getDocs,
   onSnapshot,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db, isVerifiedAdminUser } from './firebase';
 import { ALL_FACTS, FactItem } from '../data/kurdishHistoryData';
 import { STATIC_ENGLISH_FACTS } from '../data/kurdishHistoryDataEn';
 import { KURDISH_PROVINCES_CITIES } from '../data/kurdishProvincesData';
@@ -278,7 +278,9 @@ export function subscribeToCloudFacts(
           if (data && typeof data.id === 'number') {
             const item = data as FactItem;
             if (lang === 'ckb' && isCityFact(item)) {
-              deleteDoc(docSnap.ref).catch(() => {});
+              if (isVerifiedAdminUser(auth.currentUser)) {
+                deleteDoc(docSnap.ref).catch(() => {});
+              }
             } else {
               cloudList.push(sanitizeFact(item, lang));
             }
@@ -317,6 +319,8 @@ const REMOVABLE_OPTIONAL_FACT_FIELDS = [
   'additionalNotes',
   'region',
   'provinceId',
+  'districtId',
+  'district',
   'imageUrl',
   'imageCaption',
   'images',
@@ -334,6 +338,7 @@ const REMOVABLE_OPTIONAL_FACT_FIELDS = [
   'territoryColor',
   'overlayImageUrl',
   'overlayBounds',
+  'isPhotoOnly',
 ] as const;
 
 function buildFirestoreFactPayload(sanitized: FactItem): Record<string, any> {
@@ -461,11 +466,13 @@ export async function saveNotesToCloud(
   const docRef = doc(db, colName, String(factId));
   const trimmedNotes = notes.trim();
 
+  const baseFact = existingFact || (await getFactFromCloud(factId, lang));
+
   try {
-    if (existingFact) {
+    if (baseFact) {
       const sanitized = sanitizeFact(
         {
-          ...existingFact,
+          ...baseFact,
           additionalNotes: trimmedNotes || undefined,
         },
         lang
@@ -506,15 +513,29 @@ export async function updateFactRelationsInCloud(
 ): Promise<void> {
   const colName = getFactsCollectionName(lang);
   const docRef = doc(db, colName, String(factId));
-  const payload: Record<string, any> = {
-    relatedFactIds,
-    parentFactId: typeof parentFactId === 'number' ? parentFactId : deleteField(),
-    allyFactIds: Array.isArray(allyFactIds) ? allyFactIds : deleteField(),
-    updatedAt: Date.now(),
-  };
+  const baseFact = await getFactFromCloud(factId, lang);
 
   try {
-    await setDoc(docRef, payload, { merge: true });
+    if (baseFact) {
+      const nextFact = sanitizeFact(
+        {
+          ...baseFact,
+          relatedFactIds,
+          parentFactId: typeof parentFactId === 'number' ? parentFactId : undefined,
+          allyFactIds: Array.isArray(allyFactIds) ? allyFactIds : undefined,
+        },
+        lang
+      );
+      await setDoc(docRef, buildFirestoreFactPayload(nextFact), { merge: true });
+    } else {
+      const payload: Record<string, any> = {
+        relatedFactIds,
+        parentFactId: typeof parentFactId === 'number' ? parentFactId : deleteField(),
+        allyFactIds: Array.isArray(allyFactIds) ? allyFactIds : deleteField(),
+        updatedAt: Date.now(),
+      };
+      await setDoc(docRef, payload, { merge: true });
+    }
   } catch (err) {
     console.error(`Firestore WRITE error (relations) at ${colName}/${factId}:`, err);
     throw err;
@@ -696,18 +717,35 @@ export async function submitPhotoSuggestion(data: {
     throw new Error('Please enter a valid web image URL, not a base64 file.');
   }
 
+  const resolvedUrl = (resolveImageUrl(cleanUrl) || cleanUrl).slice(0, 2000);
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(resolvedUrl);
+  } catch {
+    throw new Error('Please enter a valid http:// or https:// image URL.');
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error('Image URL must start with http:// or https://.');
+  }
+
+  const safeFactName = data.factName.trim().slice(0, 300);
+  if (!safeFactName) {
+    throw new Error('Fact name is required.');
+  }
+
   const id = `sub_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const resolvedUrl = resolveImageUrl(cleanUrl) || cleanUrl;
+  const safeSender = data.senderName?.trim().slice(0, 150);
+  const safeNote = data.note?.trim().slice(0, 500);
 
   const submission: PhotoSubmission = {
     id,
     factId: data.factId,
-    factName: data.factName.trim(),
-    imageUrl: resolvedUrl,
+    factName: safeFactName,
+    imageUrl: parsedUrl.toString().slice(0, 2000),
     status: 'pending',
     submittedAt: Date.now(),
-    ...(data.senderName?.trim() ? { senderName: data.senderName.trim() } : {}),
-    ...(data.note?.trim() ? { note: data.note.trim() } : {}),
+    ...(safeSender ? { senderName: safeSender } : {}),
+    ...(safeNote ? { note: safeNote } : {}),
   };
 
   const docRef = doc(db, PHOTO_SUBMISSIONS_COLLECTION, id);

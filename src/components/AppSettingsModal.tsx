@@ -14,6 +14,10 @@ import {
   Images,
   Globe,
   Send,
+  Bot,
+  BarChart3,
+  Library,
+  Camera,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -37,9 +41,15 @@ interface Props {
   onOpenAddFact?: (mode?: 'photo_only' | 'standard') => void;
   onOpenSubmittedPhotos?: () => void;
   onOpenBroadcastDirectory?: () => void;
+  onOpenTelegramConnection?: () => void;
+  onOpenUserAnalytics?: () => void;
+  onOpenManageSources?: () => void;
+  sourcesCount?: number;
   pendingSubmissionsCount?: number;
   factsCount: number;
   onOpenHero?: () => void;
+  cameraMouseEnabled?: boolean;
+  onToggleCameraMouse?: () => void;
 }
 
 export const AppSettingsModal: React.FC<Props> = ({
@@ -56,9 +66,15 @@ export const AppSettingsModal: React.FC<Props> = ({
   onOpenAddFact,
   onOpenSubmittedPhotos,
   onOpenBroadcastDirectory,
+  onOpenTelegramConnection,
+  onOpenUserAnalytics,
+  onOpenManageSources,
+  sourcesCount,
   pendingSubmissionsCount,
   factsCount,
   onOpenHero,
+  cameraMouseEnabled = false,
+  onToggleCameraMouse,
 }) => {
   const { theme, themeId, setTheme, colorMode, setColorMode } = useTheme();
   const { language, isEn, dir, setLanguage } = useLanguage();
@@ -340,6 +356,44 @@ export const AppSettingsModal: React.FC<Props> = ({
                 : 'یەک پۆینت'}
             </span>
           </button>
+
+          {onToggleCameraMouse && (
+            <button
+              type="button"
+              onClick={() => {
+                onToggleCameraMouse();
+                onClose();
+              }}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition-colors cursor-pointer border ${
+                cameraMouseEnabled
+                  ? 'bg-amber-500/15 border-amber-500/45 text-amber-950 dark:text-amber-200'
+                  : 'bg-black/5 dark:bg-white/[0.04] hover:bg-black/10 dark:hover:bg-white/[0.08] border-black/5 dark:border-white/10'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <Camera className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                <div className="text-start">
+                  <span className="block font-bold">
+                    {isEn ? 'Camera Mouse (Hand Pointer)' : 'ماوس کامێرا (کۆنترۆڵ بە پەنجە)'}
+                  </span>
+                  <span className="block text-[10px] text-slate-600 dark:text-slate-400">
+                    {isEn
+                      ? 'Starts at center · Pinch two fingers to click'
+                      : 'لە ناوەڕاست دەست پێدەکات · دوو پەنجە پێکەوە بنێ بۆ کلیک'}
+                  </span>
+                </div>
+              </div>
+              <span
+                className={`text-[11px] px-2.5 py-0.5 rounded-lg font-extrabold shrink-0 ${
+                  cameraMouseEnabled
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-slate-200 dark:bg-white/10 text-slate-800 dark:text-slate-200'
+                }`}
+              >
+                {cameraMouseEnabled ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* 6. Admin Controls */}
@@ -355,7 +409,7 @@ export const AppSettingsModal: React.FC<Props> = ({
             >
               <div className="flex items-center gap-2">
                 <Images className="w-4 h-4 text-amber-700 dark:text-amber-400" />
-                <span>{isEn ? 'Submitted Photos Review' : 'وێنە نێردراوەکان (Submitted Photos)'}</span>
+                <span>{isEn ? 'Submitted Photos & Topics' : 'وێنە و بابەتە نێردراوەکان'}</span>
               </div>
               {typeof pendingSubmissionsCount === 'number' && pendingSubmissionsCount > 0 ? (
                 <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-bold text-[10px] animate-pulse">
@@ -413,6 +467,79 @@ export const AppSettingsModal: React.FC<Props> = ({
               </div>
               <span className="text-[10px] text-sky-700 dark:text-sky-300 font-bold">
                 {isEn ? 'Browse' : 'هەڵبژاردن'}
+              </span>
+            </button>
+          )}
+
+          {isAdmin && onOpenTelegramConnection && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenTelegramConnection();
+              }}
+              className="w-full mb-2 py-2 px-3 rounded-xl text-xs font-bold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-800 dark:text-indigo-300 border border-indigo-600/35 dark:border-indigo-400/40 flex items-center justify-between transition-all cursor-pointer shadow-xs active:scale-98"
+            >
+              <div className="flex items-center gap-2">
+                <Bot className="w-4 h-4 text-indigo-700 dark:text-indigo-400" />
+                <span>
+                  {isEn
+                    ? 'Connect Telegram Bot to This Website'
+                    : 'بەستنەوەی بۆتی تێلیگرام بەم وێبسایتەوە'}
+                </span>
+              </div>
+              <span className="text-[10px] text-indigo-700 dark:text-indigo-300 font-bold">
+                {isEn ? 'Setup' : 'ڕێکخستن'}
+              </span>
+            </button>
+          )}
+
+          {isAdmin && onOpenManageSources && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenManageSources();
+              }}
+              className="w-full mb-2 py-2 px-3 rounded-xl text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-900 dark:text-amber-300 border border-amber-600/35 dark:border-amber-400/40 flex items-center justify-between transition-all cursor-pointer shadow-xs active:scale-98"
+            >
+              <div className="flex items-center gap-2">
+                <Library className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                <span>
+                  {isEn
+                    ? 'Manage Sources & Bibliography'
+                    : 'بەڕێوەبردن و زیادکردنی سەرچاوەکان'}
+                </span>
+              </div>
+              <span className="text-[10px] text-amber-800 dark:text-amber-300 font-bold tabular-nums">
+                {typeof sourcesCount === 'number'
+                  ? `${formatDigits(sourcesCount, language)} · ${isEn ? 'Add' : 'زیادکردن'}`
+                  : isEn
+                  ? 'Manage'
+                  : 'بەڕێوەبردن'}
+              </span>
+            </button>
+          )}
+
+          {isAdmin && onOpenUserAnalytics && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenUserAnalytics();
+              }}
+              className="w-full mb-2 py-2 px-3 rounded-xl text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-900 dark:text-emerald-300 border border-emerald-600/35 dark:border-emerald-400/40 flex items-center justify-between transition-all cursor-pointer shadow-xs active:scale-98"
+            >
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <span>
+                  {isEn
+                    ? 'User & Visitor Analytics'
+                    : 'ڕێژەی بەکارهێنەران و سەردانیکەران'}
+                </span>
+              </div>
+              <span className="text-[10px] text-emerald-800 dark:text-emerald-300 font-bold">
+                {isEn ? 'Stats' : 'ئامار'}
               </span>
             </button>
           )}

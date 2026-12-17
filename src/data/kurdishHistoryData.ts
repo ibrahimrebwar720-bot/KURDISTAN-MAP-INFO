@@ -21,8 +21,11 @@ export interface FactItem {
   category?: string;
   region?: string;
   provinceId?: string;
+  districtId?: string;
+  district?: string;
   collectionId?: string;
   additionalNotes?: string;
+  isPhotoOnly?: boolean;
   isCustom?: boolean;
   year?: string;
   startYear?: number;

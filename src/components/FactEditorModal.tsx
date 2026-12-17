@@ -6,6 +6,7 @@ import {
   getUnifiedCategories,
   getCategoryInfo,
   getAccessibleCategoryColor,
+  isPhotoOnlyFact,
 } from '../types/history';
 import {
   X,
@@ -42,6 +43,7 @@ import {
 import { FactRelationsModal } from './FactRelationsModal';
 import {
   resolveImageUrl,
+  getOptimizedImageUrl,
   getLinkTypeInfo,
 } from '../utils/imageUtils';
 import {
@@ -70,9 +72,18 @@ import {
   isPointInProvince,
 } from '../data/kurdishProvincesData';
 import {
+  KURDISTAN_DISTRICTS,
+  getDistrictById,
+  getDistrictsForProvince,
+  formatDistrictLabel,
+  resolveDistrictForLocation,
+} from '../data/kurdishDistrictsData';
+import {
   resolveNonOverlappingCoords,
   hasNearbyFactOverlap,
   findDispersedPointInProvince,
+  findDispersedPointInDistrict,
+  LOCAL_DISTRICT_MIN_SEP_DEG,
   isValidCoord,
 } from '../utils/locationDispersion';
 import { useLanguage } from '../context/LanguageContext';
@@ -106,6 +117,28 @@ interface Props {
   pickedCoords?: { lat: number; lng: number } | null;
   totalFactsCount: number;
   translatedFactIds?: Set<number>;
+  prefillDraft?: {
+    name?: string;
+    desc?: string;
+    category?: CategoryId;
+    timeSpanType?: 'single_year' | 'year_range' | 'single_century' | 'century_range';
+    startYear?: number;
+    endYear?: number;
+    isBC?: boolean;
+    startCentury?: number;
+    endCentury?: number;
+    startCenturyBC?: boolean;
+    endCenturyBC?: boolean;
+    provinceId?: string;
+    region?: string;
+    districtId?: string;
+    lat?: number;
+    lng?: number;
+    fullText?: string;
+    additionalNotes?: string;
+    imageUrl?: string;
+    imageCaption?: string;
+  } | null;
 }
 
 export const FactEditorModal: React.FC<Props> = ({
@@ -122,6 +155,7 @@ export const FactEditorModal: React.FC<Props> = ({
   pickedCoords,
   totalFactsCount,
   translatedFactIds,
+  prefillDraft = null,
 }) => {
   const { language, isEn, dir } = useLanguage();
   const { colorMode } = useTheme();
@@ -140,14 +174,28 @@ export const FactEditorModal: React.FC<Props> = ({
   const [lng, setLng] = useState<number>(44.5);
   const [showManualCoords, setShowManualCoords] = useState(false);
   const [provinceId, setProvinceId] = useState<string>('');
+  const [districtId, setDistrictId] = useState<string>('');
   const [regionName, setRegionName] = useState<string>('');
   const [googleAdminSummary, setGoogleAdminSummary] = useState<string>('');
+  const [selectedPlaceName, setSelectedPlaceName] = useState<string | null>(null);
   const [isResolvingProvince, setIsResolvingProvince] = useState<boolean>(false);
   const [selectedCategory, setSelectedCategory] = useState<CategoryId>('principality');
   const [isSavingAndTranslating, setIsSavingAndTranslating] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [dispersionNotice, setDispersionNotice] = useState<string | null>(null);
   const [notifyTelegram, setNotifyTelegram] = useState<boolean>(true);
+
+  const availableDistricts = useMemo(() => {
+    if (provinceId && KURDISTAN_PROVINCES.some((p) => p.id === provinceId)) {
+      return getDistrictsForProvince(provinceId);
+    }
+    return KURDISTAN_DISTRICTS;
+  }, [provinceId]);
+
+  const activeDistrict = useMemo(
+    () => (districtId ? getDistrictById(districtId) : undefined),
+    [districtId]
+  );
 
   const duplicateNotesOwner = useMemo(() => {
     if (!isOpen || !additionalNotes.trim() || !allFacts.length) return null;
@@ -210,8 +258,9 @@ export const FactEditorModal: React.FC<Props> = ({
 
   const hasCoordOverlapNow = useMemo(() => {
     if (!isOpen || !hasLocationPicked || !allFacts.length) return false;
-    return hasNearbyFactOverlap(lat, lng, allFacts, factToEdit?.id);
-  }, [isOpen, hasLocationPicked, lat, lng, allFacts, factToEdit]);
+    const minSep = districtId || selectedPlaceName ? LOCAL_DISTRICT_MIN_SEP_DEG : undefined;
+    return hasNearbyFactOverlap(lat, lng, allFacts, factToEdit?.id, minSep);
+  }, [isOpen, hasLocationPicked, lat, lng, allFacts, factToEdit, districtId, selectedPlaceName]);
 
   // Is this fact a historical person / figure?
   const isPerson =
@@ -328,7 +377,6 @@ export const FactEditorModal: React.FC<Props> = ({
   const [placeSearchQuery, setPlaceSearchQuery] = useState('');
   const [placeSearchResults, setPlaceSearchResults] = useState<PlaceSearchResult[]>([]);
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
-  const [selectedPlaceName, setSelectedPlaceName] = useState<string | null>(null);
   const searchTimeoutRef = useRef<any>(null);
   const placeSearchSeqRef = useRef<number>(0);
   const coordResolveTimeoutRef = useRef<any>(null);
@@ -360,9 +408,7 @@ export const FactEditorModal: React.FC<Props> = ({
         : '';
 
       if (factToEdit) {
-        const isPhotoItem =
-          factToEdit.tag === 'وێنەی مێژوویی' ||
-          factToEdit.tag === 'Historical Photo';
+        const isPhotoItem = isPhotoOnlyFact(factToEdit);
         setFormMode(isPhotoItem ? 'photo_only' : 'standard');
         setName(factToEdit.name);
         setDesc(factToEdit.desc);
@@ -393,7 +439,16 @@ export const FactEditorModal: React.FC<Props> = ({
         setLat(factToEdit.lat);
         setLng(factToEdit.lng);
         const existingProv = matchFactToProvince(factToEdit, language);
-        setProvinceId(factToEdit.provinceId || existingProv?.id || '');
+        const resolvedProvId = factToEdit.provinceId || existingProv?.id || '';
+        setProvinceId(resolvedProvId);
+        const existingDist = resolveDistrictForLocation({
+          districtId: factToEdit.districtId,
+          provinceId: resolvedProvId,
+          lat: factToEdit.lat,
+          lng: factToEdit.lng,
+          textFields: [factToEdit.district, factToEdit.desc, factToEdit.name],
+        });
+        setDistrictId(factToEdit.districtId || existingDist?.id || '');
         setRegionName(factToEdit.region || existingProv?.name || '');
         setGoogleAdminSummary('');
         // Unified Category
@@ -584,38 +639,128 @@ export const FactEditorModal: React.FC<Props> = ({
         }
         setHasLocationPicked(true);
       } else {
-        setName('');
-        setDesc('');
+        setName(prefillDraft?.name || '');
+        setDesc(prefillDraft?.desc || '');
         setSelectedPlaceName(null);
-        setFullText('');
-        setAdditionalNotes('');
-        setTimeMode('single_year');
-        setStartYearInput('');
-        setEndYearInput('');
-        setStartEra('AD');
-        setEndEra('AD');
-        setStartCenturyInput('10');
-        setEndCenturyInput('12');
-        setStartCenturyEra('AD');
-        setEndCenturyEra('AD');
+        setFullText(prefillDraft?.fullText || '');
+        setAdditionalNotes(prefillDraft?.additionalNotes || '');
+
+        const pMode = prefillDraft?.timeSpanType || 'single_year';
+        setTimeMode(pMode);
+        if (pMode === 'century_range') {
+          setStartCenturyInput(
+            typeof prefillDraft?.startCentury === 'number'
+              ? String(Math.abs(prefillDraft.startCentury))
+              : '10'
+          );
+          setEndCenturyInput(
+            typeof prefillDraft?.endCentury === 'number'
+              ? String(Math.abs(prefillDraft.endCentury))
+              : '12'
+          );
+          setStartCenturyEra(prefillDraft?.startCenturyBC ? 'BC' : 'AD');
+          setEndCenturyEra(prefillDraft?.endCenturyBC ? 'BC' : 'AD');
+          setStartYearInput('');
+          setEndYearInput('');
+          setStartEra('AD');
+          setEndEra('AD');
+        } else if (pMode === 'single_century') {
+          setStartCenturyInput(
+            typeof prefillDraft?.startCentury === 'number'
+              ? String(Math.abs(prefillDraft.startCentury))
+              : '10'
+          );
+          setStartCenturyEra(prefillDraft?.startCenturyBC ? 'BC' : 'AD');
+          setEndCenturyInput('12');
+          setEndCenturyEra('AD');
+          setStartYearInput('');
+          setEndYearInput('');
+          setStartEra('AD');
+          setEndEra('AD');
+        } else if (pMode === 'year_range') {
+          setStartYearInput(
+            typeof prefillDraft?.startYear === 'number'
+              ? String(Math.abs(prefillDraft.startYear))
+              : ''
+          );
+          setStartEra(
+            typeof prefillDraft?.startYear === 'number' && prefillDraft.startYear < 0
+              ? 'BC'
+              : prefillDraft?.isBC
+              ? 'BC'
+              : 'AD'
+          );
+          setEndYearInput(
+            typeof prefillDraft?.endYear === 'number'
+              ? String(Math.abs(prefillDraft.endYear))
+              : ''
+          );
+          setEndEra(
+            typeof prefillDraft?.endYear === 'number' && prefillDraft.endYear < 0
+              ? 'BC'
+              : prefillDraft?.isBC
+              ? 'BC'
+              : 'AD'
+          );
+          setStartCenturyInput('10');
+          setEndCenturyInput('12');
+          setStartCenturyEra('AD');
+          setEndCenturyEra('AD');
+        } else {
+          setStartYearInput(
+            typeof prefillDraft?.startYear === 'number'
+              ? String(Math.abs(prefillDraft.startYear))
+              : ''
+          );
+          setStartEra(
+            typeof prefillDraft?.startYear === 'number' && prefillDraft.startYear < 0
+              ? 'BC'
+              : prefillDraft?.isBC
+              ? 'BC'
+              : 'AD'
+          );
+          setEndYearInput('');
+          setEndEra('AD');
+          setStartCenturyInput('10');
+          setEndCenturyInput('12');
+          setStartCenturyEra('AD');
+          setEndCenturyEra('AD');
+        }
+
         if (pickedCoords) {
           setLat(pickedCoords.lat);
           setLng(pickedCoords.lng);
           setHasLocationPicked(true);
+          setProvinceId(prefillDraft?.provinceId || '');
+          setDistrictId(prefillDraft?.districtId || '');
+          setRegionName(prefillDraft?.region || '');
+        } else if (
+          typeof prefillDraft?.lat === 'number' &&
+          typeof prefillDraft?.lng === 'number' &&
+          Number.isFinite(prefillDraft.lat) &&
+          Number.isFinite(prefillDraft.lng)
+        ) {
+          setLat(prefillDraft.lat);
+          setLng(prefillDraft.lng);
+          setHasLocationPicked(true);
+          setProvinceId(prefillDraft.provinceId || '');
+          setDistrictId(prefillDraft.districtId || '');
+          setRegionName(prefillDraft.region || '');
         } else {
           setLat(36.8);
           setLng(44.5);
           setHasLocationPicked(false);
-          setProvinceId('');
-          setRegionName('');
+          setProvinceId(prefillDraft?.provinceId || '');
+          setDistrictId(prefillDraft?.districtId || '');
+          setRegionName(prefillDraft?.region || '');
         }
         setGoogleAdminSummary('');
-        setSelectedCategory('principality');
+        setSelectedCategory(prefillDraft?.category || 'principality');
         setParentFactId(undefined);
         setRelatedFactIds([]);
         setAllyFactIds([]);
-        setImageUrl('');
-        setImageCaption('');
+        setImageUrl(prefillDraft?.imageUrl ? resolveImageUrl(prefillDraft.imageUrl) : '');
+        setImageCaption(prefillDraft?.imageCaption || '');
         setExtraImages(Array.from({ length: 9 }, () => ({ url: '', caption: '' })));
         setShowExtraImages(false);
         setFormMode(initialMode);
@@ -650,7 +795,7 @@ export const FactEditorModal: React.FC<Props> = ({
         coordResolveTimeoutRef.current = null;
       }
     }
-  }, [isOpen, factToEdit, initialMode]);
+  }, [isOpen, factToEdit, prefillDraft, initialMode]);
 
   const handlePlaceSearch = (query: string) => {
     setPlaceSearchQuery(query);
@@ -708,6 +853,15 @@ export const FactEditorModal: React.FC<Props> = ({
     if (instantGeomProv && instantGeomProv.id !== 'outside_global') {
       setProvinceId(instantGeomProv.id);
       setRegionName(instantGeomProv.name);
+      const instantDist = resolveDistrictForLocation({
+        provinceId: instantGeomProv.id,
+        lat: targetLat,
+        lng: targetLng,
+        textFields: [desc, name],
+      });
+      if (instantDist) {
+        setDistrictId(instantDist.id);
+      }
       setSelectedPlaceName((prev) => (!prev || prev === lastAutoDescRef.current ? instantGeomProv.name : prev));
       setDesc((prev) => {
         if (!prev.trim() || prev.trim() === lastAutoDescRef.current) {
@@ -731,7 +885,21 @@ export const FactEditorModal: React.FC<Props> = ({
         : translateOutsideLabel(res.provinceName, res.provinceId, language);
       setRegionName(localizedProvName);
 
-      const localityPart = (res.locality || res.adminLevel2 || '').trim();
+      const detectedDist = resolveDistrictForLocation({
+        provinceId: res.provinceId,
+        lat: targetLat,
+        lng: targetLng,
+        textFields: [res.locality, res.adminLevel2, desc, name],
+      });
+      setDistrictId(detectedDist ? detectedDist.id : '');
+
+      const localityPart = (
+        detectedDist
+          ? isEn
+            ? detectedDist.nameEn
+            : detectedDist.name
+          : res.locality || res.adminLevel2 || ''
+      ).trim();
       const autoLocationLabel =
         localityPart && localizedProvName && !localizedProvName.toLowerCase().includes(localityPart.toLowerCase())
           ? `${localityPart}${isEn ? ', ' : '، '}${localizedProvName}`
@@ -761,23 +929,136 @@ export const FactEditorModal: React.FC<Props> = ({
     }
   };
 
+  const handleProvinceSelectionChange = (val: string) => {
+    setProvinceId(val);
+    if (districtId) {
+      const curDist = getDistrictById(districtId);
+      if (curDist && curDist.provinceId !== val) {
+        setDistrictId('');
+      }
+    }
+    const found = KURDISTAN_PROVINCES.find((p) => p.id === val);
+    if (found) {
+      const provLabel = isEn ? found.nameEn || found.name : found.name;
+      setRegionName(provLabel);
+      if (!desc.trim() || desc.trim() === lastAutoDescRef.current) {
+        lastAutoDescRef.current = provLabel;
+        setDesc(provLabel);
+      }
+      const needsMove =
+        !hasLocationPicked ||
+        !isValidCoord(lat, lng) ||
+        !isPointInProvince(lat, lng, found) ||
+        hasNearbyFactOverlap(lat, lng, allFacts, factToEdit?.id);
+      if (needsMove) {
+        const occupied = allFacts
+          .filter((f) => (!factToEdit || f.id !== factToEdit.id) && isValidCoord(f.lat, f.lng))
+          .map((f) => ({ lat: f.lat, lng: f.lng }));
+        const seed = Math.abs(Math.round((factToEdit?.id || Date.now()) % 997));
+        const scattered = findDispersedPointInProvince(found, occupied, seed);
+        lastResolvedCoordsKeyRef.current = `${scattered.lat.toFixed(4)},${scattered.lng.toFixed(4)}`;
+        setLat(scattered.lat);
+        setLng(scattered.lng);
+        setHasLocationPicked(true);
+        setDispersionNotice(
+          isEn
+            ? `Auto-placed inside ${provLabel}. Pick a district/sub-district next to keep entries grouped locally.`
+            : `لە ناو پارێزگای ${provLabel} دانرا. دەتوانیت قەزا یان ناحیەش هەڵبژێریت تا بابەتەکان هەر لەوێ بمێننەوە.`
+        );
+      }
+    }
+  };
+
+  const handleDistrictSelectionChange = (val: string) => {
+    setDistrictId(val);
+    const dist = getDistrictById(val);
+    if (!dist) {
+      setDispersionNotice(null);
+      return;
+    }
+
+    const parentProv = KURDISTAN_PROVINCES.find((p) => p.id === dist.provinceId);
+    const provLabel = parentProv
+      ? isEn
+        ? parentProv.nameEn || parentProv.name
+        : parentProv.name
+      : '';
+    if (parentProv) {
+      setProvinceId(parentProv.id);
+      setRegionName(provLabel);
+    }
+
+    const distShort = isEn ? dist.nameEn : dist.name;
+    const distLabel = formatDistrictLabel(dist, language, true);
+    const locSummary = provLabel ? `${distShort}${isEn ? ', ' : '، '}${provLabel}` : distShort;
+    setSelectedPlaceName(locSummary);
+    if (!desc.trim() || desc.trim() === lastAutoDescRef.current) {
+      lastAutoDescRef.current = locSummary;
+      setDesc(locSummary);
+    }
+
+    const occupied = allFacts
+      .filter((f) => (!factToEdit || f.id !== factToEdit.id) && isValidCoord(f.lat, f.lng))
+      .map((f) => ({ lat: f.lat, lng: f.lng }));
+    const centerTaken = hasNearbyFactOverlap(
+      dist.lat,
+      dist.lng,
+      occupied,
+      undefined,
+      LOCAL_DISTRICT_MIN_SEP_DEG
+    );
+    const seed = Math.abs(Math.round((factToEdit?.id || Date.now()) % 997)) || 1;
+    const placed = centerTaken
+      ? findDispersedPointInDistrict(dist, parentProv, occupied, seed)
+      : { lat: dist.lat, lng: dist.lng };
+
+    lastResolvedCoordsKeyRef.current = `${placed.lat.toFixed(4)},${placed.lng.toFixed(4)}`;
+    setLat(placed.lat);
+    setLng(placed.lng);
+    setHasLocationPicked(true);
+    setDispersionNotice(
+      centerTaken
+        ? isEn
+          ? `Placed at a free spot right inside ${distLabel} (stays within this district, not scattered across the province).`
+          : `خاڵەکە خرایە شوێنێکی بەتاڵ هەر لە ناو سنووری ${distLabel} (لە پارێزگاکەدا پەرت نابێت).`
+        : isEn
+        ? `Placed directly in ${distLabel}.`
+        : `خاڵەکە ڕاستەوخۆ لە ${distLabel} دانرا.`
+    );
+  };
+
   const handleDisperseInsideProvince = () => {
     const resolved = resolveNonOverlappingCoords({
       lat,
       lng,
       provinceId,
+      districtId,
       regionName,
       name: name.trim(),
       desc: desc.trim(),
       allFacts,
       excludeFactId: factToEdit?.id,
       forceDisperse: true,
+      keepNearCoords: hasLocationPicked,
     });
     setLat(resolved.lat);
     setLng(resolved.lng);
     setHasLocationPicked(true);
     lastResolvedCoordsKeyRef.current = `${resolved.lat.toFixed(4)},${resolved.lng.toFixed(4)}`;
-    if (resolved.province) {
+    if (resolved.district) {
+      const distLabel = formatDistrictLabel(resolved.district, language, true);
+      setDistrictId(resolved.district.id);
+      if (resolved.province) {
+        const pName = isEn ? resolved.province.nameEn || resolved.province.name : resolved.province.name;
+        setProvinceId(resolved.province.id);
+        if (!regionName.trim()) setRegionName(pName);
+      }
+      setDispersionNotice(
+        isEn
+          ? `Placed at another free spot inside ${distLabel} without leaving the district.`
+          : `خاڵەکە خرایە شوێنێکی تری بەتاڵ هەر لە ناو سنووری ${distLabel} بەبێ ئەوەی لە قەزا/ناحیەکە دەربچێت.`
+      );
+    } else if (resolved.province) {
       const pName = isEn ? resolved.province.nameEn || resolved.province.name : resolved.province.name;
       setProvinceId(resolved.province.id);
       if (!regionName.trim()) setRegionName(pName);
@@ -796,14 +1077,22 @@ export const FactEditorModal: React.FC<Props> = ({
   };
 
   const handleSelectSearchedPlace = (place: PlaceSearchResult) => {
+    const matchedDist = resolveDistrictForLocation({
+      provinceId: place.provinceId,
+      lat: place.lat,
+      lng: place.lng,
+      textFields: [place.name, place.locality, place.adminLevel2, place.formattedAddress],
+    });
     const resolvedCoords = resolveNonOverlappingCoords({
       lat: place.lat,
       lng: place.lng,
-      provinceId: place.provinceId,
+      provinceId: place.provinceId || matchedDist?.provinceId,
+      districtId: matchedDist?.id,
       regionName: place.provinceName,
       name: place.name,
       allFacts,
       excludeFactId: factToEdit?.id,
+      keepNearCoords: true,
     });
     const finalLat = resolvedCoords.lat;
     const finalLng = resolvedCoords.lng;
@@ -812,16 +1101,25 @@ export const FactEditorModal: React.FC<Props> = ({
     setLng(finalLng);
     setHasLocationPicked(true);
     setSelectedPlaceName(place.name);
-    const shortAddr = place.formattedAddress.split(',').slice(0, 2).join(isEn ? ', ' : '، ');
-    if (!desc.trim() || desc.trim() === lastAutoDescRef.current) {
-      lastAutoDescRef.current = shortAddr;
-      setDesc(shortAddr);
+    const finalDist = resolvedCoords.district || matchedDist;
+    setDistrictId(finalDist ? finalDist.id : '');
+
+    const targetProvId = place.provinceId || resolvedCoords.province?.id || finalDist?.provinceId || '';
+    const matchedProv = targetProvId ? KURDISTAN_PROVINCES.find((p) => p.id === targetProvId) : undefined;
+    const cleanProvinceOrCity = matchedProv
+      ? (isEn ? matchedProv.nameEn || matchedProv.name : matchedProv.name)
+      : (place.provinceName || resolvedCoords.province?.name || place.name || '').trim();
+    const autoPlaceDesc =
+      place.name && cleanProvinceOrCity && !cleanProvinceOrCity.toLowerCase().includes(place.name.toLowerCase())
+        ? `${place.name}${isEn ? ', ' : '، '}${cleanProvinceOrCity}`
+        : cleanProvinceOrCity;
+    if (autoPlaceDesc && (!desc.trim() || desc.trim() === lastAutoDescRef.current)) {
+      lastAutoDescRef.current = autoPlaceDesc;
+      setDesc(autoPlaceDesc);
     }
-    const targetProvId = place.provinceId || resolvedCoords.province?.id || '';
     if (targetProvId) {
       lastResolvedCoordsKeyRef.current = `${finalLat.toFixed(4)},${finalLng.toFixed(4)}`;
       setProvinceId(targetProvId);
-      const matchedProv = KURDISTAN_PROVINCES.find((p) => p.id === targetProvId);
       const localizedProvName = matchedProv
         ? (isEn ? matchedProv.nameEn || matchedProv.name : matchedProv.name)
         : translateOutsideLabel(place.provinceName || '', targetProvId, language);
@@ -836,15 +1134,17 @@ export const FactEditorModal: React.FC<Props> = ({
       resolveProvinceFromCoords(finalLat, finalLng);
     }
     if (resolvedCoords.dispersed) {
-      const provLabel = resolvedCoords.province
+      const scopeLabel = finalDist
+        ? formatDistrictLabel(finalDist, language, true)
+        : resolvedCoords.province
         ? isEn
           ? resolvedCoords.province.nameEn || resolvedCoords.province.name
           : resolvedCoords.province.name
-        : place.provinceName || place.name;
+        : place.name;
       setDispersionNotice(
         isEn
-          ? `Another entry already uses that exact spot — automatically placed in a free spot inside ${provLabel}.`
-          : `پێشتر بابەتێکی تر لەسەر هەمان شوێن هەبوو — بە خۆکاری پەرت کرایە خاڵێکی بەتاڵ لە ناو سنووری ${provLabel}.`
+          ? `Another entry already uses that exact spot — automatically placed right nearby inside ${scopeLabel}.`
+          : `پێشتر بابەتێکی تر لەسەر هەمان شوێن هەبوو — بە خۆکاری هەر لە ناو سنووری ${scopeLabel} دانرا.`
       );
     } else {
       setDispersionNotice(null);
@@ -871,31 +1171,45 @@ export const FactEditorModal: React.FC<Props> = ({
       return;
     }
 
+    const detectedPickDist = resolveDistrictForLocation({
+      districtId,
+      provinceId,
+      lat: pickedCoords.lat,
+      lng: pickedCoords.lng,
+      textFields: [desc, name],
+    });
     const resolvedCoords = resolveNonOverlappingCoords({
       lat: pickedCoords.lat,
       lng: pickedCoords.lng,
       provinceId,
+      districtId: detectedPickDist?.id || districtId,
       regionName,
       name: name.trim(),
       desc: desc.trim(),
       allFacts,
       excludeFactId: factToEdit?.id,
+      keepNearCoords: true,
     });
     setLat(resolvedCoords.lat);
     setLng(resolvedCoords.lng);
     setHasLocationPicked(true);
+    if (resolvedCoords.district) {
+      setDistrictId(resolvedCoords.district.id);
+    }
     if (resolvedCoords.dispersed) {
-      const provLabel = resolvedCoords.province
+      const scopeLabel = resolvedCoords.district
+        ? formatDistrictLabel(resolvedCoords.district, language, true)
+        : resolvedCoords.province
         ? isEn
           ? resolvedCoords.province.nameEn || resolvedCoords.province.name
           : resolvedCoords.province.name
         : isEn
-        ? 'the region'
-        : 'ناوچەکە';
+        ? 'this location'
+        : 'ئەم ناوچەیە';
       setDispersionNotice(
         isEn
-          ? `That spot already had a pin — automatically moved to an open point inside ${provLabel}.`
-          : `خاڵێکی تر لەسەر ئەم شوێنە هەبوو — بە خۆکاری پەرت کرایە خاڵێکی بەتاڵ لە ناو سنووری ${provLabel}.`
+          ? `That exact spot already had a pin — placed at an open spot right inside ${scopeLabel}.`
+          : `خاڵێکی تر لەسەر ئەم شوێنە هەبوو — هەر لە ناو سنووری ${scopeLabel} لە شوێنێکی بەتاڵ دانرا.`
       );
     } else {
       setDispersionNotice(null);
@@ -1084,14 +1398,20 @@ export const FactEditorModal: React.FC<Props> = ({
         lat: rawSafeLat,
         lng: rawSafeLng,
         provinceId: provinceId.trim() || undefined,
+        districtId: districtId.trim() || undefined,
         regionName: regionName.trim() || undefined,
         name: finalTitle,
         desc: desc.trim(),
         allFacts,
         excludeFactId: factToEdit?.id,
+        keepNearCoords: hasLocationPicked || Boolean(districtId.trim()),
       });
       const safeLat = nonOverlapping.lat;
       const safeLng = nonOverlapping.lng;
+      const resolvedDistObj =
+        (districtId.trim() ? getDistrictById(districtId.trim()) : undefined) ||
+        nonOverlapping.district ||
+        undefined;
       const autoProv =
         !provinceId.trim() || !regionName.trim()
           ? matchFactToProvince(
@@ -1107,15 +1427,17 @@ export const FactEditorModal: React.FC<Props> = ({
                 lat: safeLat,
                 lng: safeLng,
                 region: regionName.trim() || undefined,
-                provinceId: provinceId.trim() || nonOverlapping.province?.id || undefined,
+                provinceId: provinceId.trim() || nonOverlapping.province?.id || resolvedDistObj?.provinceId || undefined,
                 tag: '',
               },
               language
             )
           : null;
       const resolvedRegion = regionName.trim() || (autoProv && autoProv.id !== 'outside_global' ? autoProv.name : undefined);
-      const resolvedProvId = provinceId.trim() || nonOverlapping.province?.id || (autoProv ? autoProv.id : undefined);
-      const finalDesc = selectedPlaceName || desc.trim() || resolvedRegion || (isEn ? 'Kurdistan' : 'کوردستان');
+      const resolvedProvId = provinceId.trim() || nonOverlapping.province?.id || resolvedDistObj?.provinceId || (autoProv ? autoProv.id : undefined);
+      const resolvedDistrictId = districtId.trim() || resolvedDistObj?.id || undefined;
+      const resolvedDistrictName = resolvedDistObj ? (isEn ? resolvedDistObj.nameEn : resolvedDistObj.name) : undefined;
+      const finalDesc = selectedPlaceName || desc.trim() || resolvedDistrictName || resolvedRegion || (isEn ? 'Kurdistan' : 'کوردستان');
       const finalFullText = fullText.trim() || finalCaption;
 
       return {
@@ -1140,9 +1462,12 @@ export const FactEditorModal: React.FC<Props> = ({
         zoom: factToEdit?.zoom || 8,
         region: resolvedRegion,
         provinceId: resolvedProvId,
+        districtId: resolvedDistrictId,
+        district: resolvedDistrictName,
         tag: isEn ? 'Historical Photo' : 'وێنەی مێژوویی',
         collectionId: 'monument',
         category: 'monument',
+        isPhotoOnly: true,
         imageUrl: resolvedPrimary,
         imageCaption: finalCaption,
         images: [{ url: resolvedPrimary, caption: finalCaption }],
@@ -1309,14 +1634,20 @@ export const FactEditorModal: React.FC<Props> = ({
       lat: rawSafeLat,
       lng: rawSafeLng,
       provinceId: provinceId.trim() || undefined,
+      districtId: districtId.trim() || undefined,
       regionName: regionName.trim() || undefined,
       name: name.trim(),
       desc: desc.trim(),
       allFacts,
       excludeFactId: factToEdit?.id,
+      keepNearCoords: hasLocationPicked || Boolean(districtId.trim()),
     });
     const safeLat = nonOverlapping.lat;
     const safeLng = nonOverlapping.lng;
+    const resolvedDistObj =
+      (districtId.trim() ? getDistrictById(districtId.trim()) : undefined) ||
+      nonOverlapping.district ||
+      undefined;
     const autoProv =
       !provinceId.trim() || !regionName.trim()
         ? matchFactToProvince(
@@ -1332,14 +1663,16 @@ export const FactEditorModal: React.FC<Props> = ({
               lat: safeLat,
               lng: safeLng,
               region: regionName.trim() || undefined,
-              provinceId: provinceId.trim() || nonOverlapping.province?.id || undefined,
+              provinceId: provinceId.trim() || nonOverlapping.province?.id || resolvedDistObj?.provinceId || undefined,
               tag: '',
             },
             language
           )
         : null;
     const resolvedRegion = regionName.trim() || (autoProv && autoProv.id !== 'outside_global' ? autoProv.name : undefined);
-    const resolvedProvId = provinceId.trim() || nonOverlapping.province?.id || (autoProv ? autoProv.id : undefined);
+    const resolvedProvId = provinceId.trim() || nonOverlapping.province?.id || resolvedDistObj?.provinceId || (autoProv ? autoProv.id : undefined);
+    const resolvedDistrictId = districtId.trim() || resolvedDistObj?.id || undefined;
+    const resolvedDistrictName = resolvedDistObj ? (isEn ? resolvedDistObj.nameEn : resolvedDistObj.name) : undefined;
 
     return {
       id: factToEdit ? factToEdit.id : Date.now(),
@@ -1348,7 +1681,7 @@ export const FactEditorModal: React.FC<Props> = ({
       eraName: eraName,
       eraPeriod: factToEdit ? factToEdit.eraPeriod : isEn ? 'History of Kurdistan' : 'مێژووی کوردستان',
       name: name.trim(),
-      desc: desc.trim() || selectedPlaceName || resolvedRegion || (isEn ? 'Kurdistan' : 'کوردستان'),
+      desc: desc.trim() || selectedPlaceName || resolvedDistrictName || resolvedRegion || (isEn ? 'Kurdistan' : 'کوردستان'),
       fullText: fullText.trim(),
       additionalNotes: additionalNotes.trim(),
       timeSpanType: timeMode,
@@ -1369,6 +1702,8 @@ export const FactEditorModal: React.FC<Props> = ({
       zoom: factToEdit?.zoom || 8,
       region: resolvedRegion,
       provinceId: resolvedProvId,
+      districtId: resolvedDistrictId,
+      district: resolvedDistrictName,
       tag: selectedCategory,
       collectionId: selectedCategory,
       category: selectedCategory,
@@ -1382,6 +1717,7 @@ export const FactEditorModal: React.FC<Props> = ({
       territoryColor: factToEdit?.territoryColor,
       overlayImageUrl: factToEdit?.overlayImageUrl,
       overlayBounds: factToEdit?.overlayBounds,
+      isPhotoOnly: undefined,
       isCustom: true,
     };
   };
@@ -1650,7 +1986,7 @@ export const FactEditorModal: React.FC<Props> = ({
                   <div className="preserve-contrast rounded-2xl overflow-hidden border border-white/15 bg-black/85 p-2.5 flex flex-col items-center justify-center gap-2">
                     <div className="w-full max-h-72 overflow-hidden rounded-xl flex items-center justify-center bg-black/90">
                       <img
-                        src={imageUrl}
+                        src={getOptimizedImageUrl(imageUrl, 'full')}
                         alt={isEn ? 'Historical photo preview' : 'پێشبینینی وێنەی مێژوویی'}
                         className="max-h-72 w-auto object-contain rounded-lg shadow-lg"
                         onError={() =>
@@ -1848,6 +2184,111 @@ export const FactEditorModal: React.FC<Props> = ({
                   )}
                 </div>
 
+                {/* Province & District / Sub-district Selection (پارێزگا، قەزا و ناحیە) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                      {isEn ? 'Province' : 'پارێزگا'}
+                    </label>
+                    <select
+                      value={provinceId}
+                      onChange={(e) => handleProvinceSelectionChange(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-xl border text-xs font-bold focus:border-amber-500 focus:outline-none ${
+                        isDark ? 'border-white/10 bg-[#0b101d] text-slate-100' : 'border-slate-300 bg-white text-slate-900'
+                      }`}
+                    >
+                      <option value="">
+                        {isEn ? 'Auto-detect Province' : 'دیاریکردنی خۆکاری پارێزگا'}
+                      </option>
+                      <optgroup label={isEn ? 'Southern Kurdistan' : 'باشووری کوردستان'}>
+                        {KURDISTAN_PROVINCES.filter((p) => p.part === 'south').map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {isEn ? p.nameEn || p.name : p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label={isEn ? 'Northern Kurdistan' : 'باکووری کوردستان'}>
+                        {KURDISTAN_PROVINCES.filter((p) => p.part === 'north').map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {isEn ? p.nameEn || p.name : p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label={isEn ? 'Eastern Kurdistan' : 'ڕۆژهەڵاتی کوردستان'}>
+                        {KURDISTAN_PROVINCES.filter((p) => p.part === 'east').map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {isEn ? p.nameEn || p.name : p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label={isEn ? 'Western Kurdistan' : 'ڕۆژئاوای کوردستان'}>
+                        {KURDISTAN_PROVINCES.filter((p) => p.part === 'west').map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {isEn ? p.nameEn || p.name : p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {provinceId.startsWith('outside_') && (
+                        <option value={provinceId}>
+                          {isEn ? 'Outside Kurdistan: ' : 'دەرەوەی کوردستان: '}
+                          {regionName || provinceId.replace('outside_', '')}
+                        </option>
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className={`block text-[11px] font-bold mb-1 ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>
+                      {isEn ? 'District / Sub-district (Local Pin)' : 'قەزا و ناحیە (لۆکەیشنی ورد)'}
+                    </label>
+                    <select
+                      value={districtId}
+                      onChange={(e) => handleDistrictSelectionChange(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-xl border text-xs font-bold focus:border-amber-500 focus:outline-none ${
+                        isDark ? 'border-amber-500/30 bg-[#0b101d] text-slate-100' : 'border-amber-400/60 bg-white text-slate-900'
+                      }`}
+                    >
+                      <option value="">
+                        {provinceId
+                          ? isEn
+                            ? 'All Districts in Province'
+                            : 'هەموو قەزا و ناحیەکان / گشتی'
+                          : isEn
+                          ? 'Select District or Sub-district...'
+                          : 'قەزا یان ناحیەیەک هەڵبژێرە...'}
+                      </option>
+                      {availableDistricts.some((d) => d.kind === 'district') && (
+                        <optgroup label={isEn ? 'Districts (Qaza)' : 'قەزاکان'}>
+                          {availableDistricts
+                            .filter((d) => d.kind === 'district')
+                            .map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {formatDistrictLabel(d, language, true)}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                      {availableDistricts.some((d) => d.kind === 'subdistrict') && (
+                        <optgroup label={isEn ? 'Sub-districts (Nahiya)' : 'ناحیەکان'}>
+                          {availableDistricts
+                            .filter((d) => d.kind === 'subdistrict')
+                            .map((d) => {
+                              const parentDist = d.parentDistrictId ? getDistrictById(d.parentDistrictId) : undefined;
+                              const label = formatDistrictLabel(d, language, true);
+                              return (
+                                <option key={d.id} value={d.id}>
+                                  {parentDist
+                                    ? `${label} (${isEn ? parentDist.nameEn : parentDist.name})`
+                                    : label}
+                                </option>
+                              );
+                            })}
+                        </optgroup>
+                      )}
+                    </select>
+                  </div>
+                </div>
+
                 {/* Current Coords Display + Pick on Map Action */}
                 <div className={`flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-3 rounded-xl border ${
                   isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'
@@ -1864,6 +2305,8 @@ export const FactEditorModal: React.FC<Props> = ({
                       <div className={`text-xs font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
                         {selectedPlaceName
                           ? selectedPlaceName
+                          : activeDistrict
+                          ? formatDistrictLabel(activeDistrict, language, true)
                           : hasLocationPicked
                           ? isEn
                             ? 'Location Selected'
@@ -1887,10 +2330,26 @@ export const FactEditorModal: React.FC<Props> = ({
                           ? 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/35 text-sky-300'
                           : 'bg-sky-50 hover:bg-sky-100 border-sky-300 text-sky-800'
                       }`}
-                      title={isEn ? 'Place on a free spot inside province' : 'پەرتکردن بۆ خاڵێکی بەتاڵ لە ناو سنووری پارێزگادا'}
+                      title={
+                        activeDistrict
+                          ? isEn
+                            ? `Move to another free spot inside ${activeDistrict.nameEn}`
+                            : `گواستنەوە بۆ خاڵێکی بەتاڵ هەر لە ناو ${formatDistrictLabel(activeDistrict, 'ckb', true)}`
+                          : isEn
+                          ? 'Place on a free spot inside province'
+                          : 'پەرتکردن بۆ خاڵێکی بەتاڵ لە ناو سنووری پارێزگادا'
+                      }
                     >
                       <Shuffle className="w-3.5 h-3.5" />
-                      <span>{isEn ? 'Scatter' : 'پەرتکردن'}</span>
+                      <span>
+                        {activeDistrict
+                          ? isEn
+                            ? `Scatter in ${activeDistrict.nameEn}`
+                            : `پەرتکردن لە ${activeDistrict.name}`
+                          : isEn
+                          ? 'Scatter'
+                          : 'پەرتکردن'}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -1919,9 +2378,13 @@ export const FactEditorModal: React.FC<Props> = ({
                     <Shuffle className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       {dispersionNotice ||
-                        (isEn
-                          ? 'Another entry already uses this spot — it will automatically disperse inside the province on save.'
-                          : 'بابەتێکی تر لەسەر هەمان شوێن هەیە — لە کاتی پاشەکەوتدا بە خۆکاری پەرت دەکرێتە خاڵێکی بەتاڵی ناو پارێزگاکە.')}
+                        (activeDistrict
+                          ? isEn
+                            ? `Another entry is right next to this pin — on save it will stay right inside ${formatDistrictLabel(activeDistrict, 'en', true)} without overlapping.`
+                            : `خاڵێکی تر زۆر نزیکە لێیەوە — لە کاتی پاشەکەوتدا هەر لە ناو سنووری ${formatDistrictLabel(activeDistrict, 'ckb', true)} بەبێ تێکەڵبوون دادەنرێت.`
+                          : isEn
+                          ? 'Another entry already uses this spot — on save it will automatically move to an open spot nearby.'
+                          : 'بابەتێکی تر لەسەر هەمان شوێن هەیە — لە کاتی پاشەکەوتدا بە خۆکاری دەخرێتە خاڵێکی بەتاڵی نزیک لێی.')}
                     </span>
                   </div>
                 )}
@@ -2284,10 +2747,26 @@ export const FactEditorModal: React.FC<Props> = ({
                           ? 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/35 text-sky-300'
                           : 'bg-sky-50 hover:bg-sky-100 border-sky-300 text-sky-800'
                       }`}
-                      title={isEn ? 'Find another non-overlapping spot inside this province' : 'گواستنەوە بۆ خاڵێکی تری بەتاڵ لە ناو سنووری ئەم پارێزگایەدا'}
+                      title={
+                        activeDistrict
+                          ? isEn
+                            ? `Find another non-overlapping spot inside ${activeDistrict.nameEn}`
+                            : `گواستنەوە بۆ خاڵێکی تری بەتاڵ هەر لە ناو سنووری ${formatDistrictLabel(activeDistrict, 'ckb', true)}`
+                          : isEn
+                          ? 'Find another non-overlapping spot inside this province'
+                          : 'گواستنەوە بۆ خاڵێکی تری بەتاڵ لە ناو سنووری ئەم پارێزگایەدا'
+                      }
                     >
                       <Shuffle className="w-3 h-3" />
-                      <span>{isEn ? 'Scatter in Province' : 'پەرتکردن لە ناو پارێزگا'}</span>
+                      <span>
+                        {activeDistrict
+                          ? isEn
+                            ? `Scatter in ${activeDistrict.nameEn}`
+                            : `پەرتکردن لە ${activeDistrict.name}`
+                          : isEn
+                          ? 'Scatter in Province'
+                          : 'پەرتکردن لە ناو پارێزگا'}
+                      </span>
                     </button>
                   </div>
 
@@ -2304,9 +2783,13 @@ export const FactEditorModal: React.FC<Props> = ({
                       <Shuffle className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         {dispersionNotice ||
-                          (isEn
-                            ? 'Another entry already sits on this coordinate — it will automatically disperse inside the province boundary when saved.'
-                            : 'بابەتێکی تر لەسەر هەمان پۆوتان هەیە — لە کاتی پاشەکەوتدا بە خۆکاری پەرت دەکرێتە ناو سنووری ئەم پارێزگایە.')}
+                          (activeDistrict
+                            ? isEn
+                              ? `Another entry sits right next to this coordinate — on save it will stay right inside ${formatDistrictLabel(activeDistrict, 'en', true)} without overlapping.`
+                              : `بابەتێکی تر زۆر نزیکە لەم پۆوتانە — لە کاتی پاشەکەوتدا هەر لە ناو سنووری ${formatDistrictLabel(activeDistrict, 'ckb', true)} دادەنرێت بەبێ تێکەڵبوون.`
+                            : isEn
+                            ? 'Another entry already sits on this coordinate — it will automatically disperse nearby when saved.'
+                            : 'بابەتێکی تر لەسەر هەمان پۆوتان هەیە — لە کاتی پاشەکەوتدا بە خۆکاری پەرت دەکرێتە شوێنێکی بەتاڵی نزیک لێی.')}
                       </span>
                     </div>
                   )}
@@ -2353,15 +2836,15 @@ export const FactEditorModal: React.FC<Props> = ({
                     </div>
                   )}
 
-                  {/* Automatic Location & Province Classification */}
-                  <div className={`pt-2.5 border-t space-y-2 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+                  {/* Automatic Location, Province & District/Sub-district Classification */}
+                  <div className={`pt-2.5 border-t space-y-2.5 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className={`text-[11px] font-bold flex items-center gap-1.5 ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>
                         <Compass className="w-3.5 h-3.5" />
                         <span>
                           {isEn
-                            ? 'Automatic Location & Province Recognition:'
-                            : 'ناسینەوەی خۆکاری شوێن و پارێزگا:'}
+                            ? 'Province, District & Sub-district Selection:'
+                            : 'دیاریکردنی پارێزگا، قەزا و ناحیە:'}
                         </span>
                       </label>
 
@@ -2376,42 +2859,13 @@ export const FactEditorModal: React.FC<Props> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <select
                         value={provinceId}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setProvinceId(val);
-                          const found = KURDISTAN_PROVINCES.find((p) => p.id === val);
-                          if (found) {
-                            const provLabel = isEn ? found.nameEn || found.name : found.name;
-                            setRegionName(provLabel);
-                            const needsMove =
-                              !hasLocationPicked ||
-                              !isValidCoord(lat, lng) ||
-                              !isPointInProvince(lat, lng, found) ||
-                              hasNearbyFactOverlap(lat, lng, allFacts, factToEdit?.id);
-                            if (needsMove) {
-                              const occupied = allFacts
-                                .filter((f) => (!factToEdit || f.id !== factToEdit.id) && isValidCoord(f.lat, f.lng))
-                                .map((f) => ({ lat: f.lat, lng: f.lng }));
-                              const seed = Math.abs(Math.round((factToEdit?.id || Date.now()) % 997));
-                              const scattered = findDispersedPointInProvince(found, occupied, seed);
-                              lastResolvedCoordsKeyRef.current = `${scattered.lat.toFixed(4)},${scattered.lng.toFixed(4)}`;
-                              setLat(scattered.lat);
-                              setLng(scattered.lng);
-                              setHasLocationPicked(true);
-                              setDispersionNotice(
-                                isEn
-                                  ? `Auto-placed at an open coordinate inside ${provLabel} boundaries.`
-                                  : `بە خۆکاری پۆوتانێکی بەتاڵ لە ناو سنووری پارێزگای ${provLabel} دیاریکرا.`
-                              );
-                            }
-                          }
-                        }}
+                        onChange={(e) => handleProvinceSelectionChange(e.target.value)}
                         className={`w-full px-3 py-2 rounded-lg border text-xs font-bold focus:border-amber-500 focus:outline-none ${
                           isDark ? 'border-white/10 bg-[#0b101d] text-slate-100' : 'border-slate-300 bg-white text-slate-900'
                         }`}
                       >
                         <option value="">
-                          {isEn ? 'Auto-detect on Map' : 'دیاریکردنی خۆکار لەسەر نەخشە'}
+                          {isEn ? 'Auto-detect Province on Map' : 'دیاریکردنی خۆکاری پارێزگا'}
                         </option>
                         <optgroup label={isEn ? 'Southern Kurdistan' : 'باشووری کوردستان'}>
                           {KURDISTAN_PROVINCES.filter((p) => p.part === 'south').map((p) => (
@@ -2449,20 +2903,66 @@ export const FactEditorModal: React.FC<Props> = ({
                         )}
                       </select>
 
-                      <input
-                        type="text"
-                        value={regionName}
-                        onChange={(e) => setRegionName(e.target.value)}
-                        placeholder={
-                          isEn
-                            ? 'Province or region name (e.g., Erbil, Baghdad)'
-                            : 'ناوی پارێزگا یان هەرێم (بۆ نموونە: هەولێر، بەغدا)'
-                        }
-                        className={`w-full px-3 py-2 rounded-lg border text-xs focus:border-amber-500 focus:outline-none ${
-                          isDark ? 'border-white/10 bg-[#0b101d] text-slate-100 placeholder:text-slate-500' : 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-500'
+                      <select
+                        value={districtId}
+                        onChange={(e) => handleDistrictSelectionChange(e.target.value)}
+                        className={`w-full px-3 py-2 rounded-lg border text-xs font-bold focus:border-amber-500 focus:outline-none ${
+                          isDark ? 'border-amber-500/30 bg-[#0b101d] text-slate-100' : 'border-amber-400/60 bg-white text-slate-900'
                         }`}
-                      />
+                      >
+                        <option value="">
+                          {provinceId
+                            ? isEn
+                              ? 'All Districts in Province'
+                              : 'هەموو قەزا و ناحیەکان / گشتی'
+                            : isEn
+                            ? 'Select District or Sub-district...'
+                            : 'قەزا یان ناحیەیەک هەڵبژێرە...'}
+                        </option>
+                        {availableDistricts.some((d) => d.kind === 'district') && (
+                          <optgroup label={isEn ? 'Districts (Qaza)' : 'قەزاکان'}>
+                            {availableDistricts
+                              .filter((d) => d.kind === 'district')
+                              .map((d) => (
+                                <option key={d.id} value={d.id}>
+                                  {formatDistrictLabel(d, language, true)}
+                                </option>
+                              ))}
+                          </optgroup>
+                        )}
+                        {availableDistricts.some((d) => d.kind === 'subdistrict') && (
+                          <optgroup label={isEn ? 'Sub-districts (Nahiya)' : 'ناحیەکان'}>
+                            {availableDistricts
+                              .filter((d) => d.kind === 'subdistrict')
+                              .map((d) => {
+                                const parentDist = d.parentDistrictId ? getDistrictById(d.parentDistrictId) : undefined;
+                                const label = formatDistrictLabel(d, language, true);
+                                return (
+                                  <option key={d.id} value={d.id}>
+                                    {parentDist
+                                      ? `${label} (${isEn ? parentDist.nameEn : parentDist.name})`
+                                      : label}
+                                  </option>
+                                );
+                              })}
+                          </optgroup>
+                        )}
+                      </select>
                     </div>
+
+                    <input
+                      type="text"
+                      value={regionName}
+                      onChange={(e) => setRegionName(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? 'Province or region name (e.g., Erbil, Duhok, Baghdad)'
+                          : 'ناوی پارێزگا یان هەرێم (بۆ نموونە: هەولێر، دهۆک، بەغدا)'
+                      }
+                      className={`w-full px-3 py-2 rounded-lg border text-xs focus:border-amber-500 focus:outline-none ${
+                        isDark ? 'border-white/10 bg-[#0b101d] text-slate-100 placeholder:text-slate-500' : 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-500'
+                      }`}
+                    />
 
                     {googleAdminSummary && (
                       <div className={`text-[10px] border rounded-lg px-2.5 py-1.5 font-mono flex items-center gap-1.5 ${
@@ -3276,7 +3776,7 @@ export const FactEditorModal: React.FC<Props> = ({
               {imageUrl && (
                 <div className="preserve-contrast relative rounded-xl overflow-hidden border border-amber-400/40 bg-black/90 flex flex-col items-center justify-center p-2 min-h-[140px]">
                   <img
-                    src={imageUrl}
+                    src={getOptimizedImageUrl(imageUrl, 'full')}
                     alt={imageCaption || name || 'Primary Image Preview'}
                     className="max-h-52 max-w-full w-auto h-auto object-contain mx-auto rounded-lg shadow-md"
                     onError={() =>
@@ -3534,7 +4034,7 @@ export const FactEditorModal: React.FC<Props> = ({
                           {isFilled && (
                             <div className="preserve-contrast flex items-center gap-2.5 p-2 rounded-xl bg-black/80 border border-white/15 mt-1">
                               <img
-                                src={extra.url}
+                                src={getOptimizedImageUrl(extra.url, 'thumb')}
                                 alt={extra.caption || `Photo #${imgNumber}`}
                                 className="w-12 h-12 object-cover rounded-lg border border-amber-400/40 shrink-0"
                                 loading="lazy"

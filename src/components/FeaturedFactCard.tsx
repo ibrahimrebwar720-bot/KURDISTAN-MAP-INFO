@@ -5,6 +5,7 @@ import { getFactDisplayImage } from '../utils/historicalImages';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatDigits } from '../utils/yearUtils';
+import { getOptimizedImageUrl } from '../utils/imageUtils';
 
 interface Props {
   fact: FactItem;
@@ -156,7 +157,7 @@ export const FeaturedFactCard: React.FC<Props> = ({
         return (
           <div className="preserve-contrast relative rounded-[3px] overflow-hidden border border-white/12 bg-black max-h-36">
             <img
-              src={displayImg}
+              src={getOptimizedImageUrl(displayImg, 'thumb')}
               alt={fact.imageCaption || fact.name}
               className="w-full h-32 object-cover object-center"
             />

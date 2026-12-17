@@ -10,7 +10,7 @@ import type { AppLanguage } from '../context/LanguageContext';
 
 export interface UrlState {
   topicId: number | null;
-  view: 'hero' | 'map' | 'journey' | 'menu' | 'settings' | null;
+  view: 'hero' | 'map' | 'menu' | 'sources' | 'submit' | 'settings' | null;
   category: string | null;
   province: string | null;
   year: number | 'all' | null;
@@ -49,9 +49,9 @@ export function parseCurrentUrl(): UrlState {
 
   const rawView = searchParams.get('view');
   let view: UrlState['view'] = null;
-  if (rawView === 'map' || rawView === 'journey' || rawView === 'menu' || rawView === 'settings') {
+  if (rawView === 'map' || rawView === 'menu' || rawView === 'sources' || rawView === 'submit' || rawView === 'settings') {
     view = rawView;
-  } else if (rawView === 'hero' || rawView === 'home') {
+  } else if (rawView === 'hero' || rawView === 'home' || rawView === 'journey') {
     view = 'hero';
   }
 
@@ -97,7 +97,7 @@ export function getShareableTopicUrl(topicId: number, lang: AppLanguage = 'ckb')
  * Build a canonical URL for a specific view
  */
 export function getShareableViewUrl(
-  view: 'hero' | 'map' | 'journey' | 'menu',
+  view: 'hero' | 'map' | 'menu' | 'sources' | 'submit',
   lang: AppLanguage = 'ckb'
 ): string {
   if (typeof window === 'undefined') return '';
@@ -117,7 +117,7 @@ export function getShareableViewUrl(
 export function updateBrowserUrl(
   options: {
     topicId?: number | null;
-    view?: 'hero' | 'map' | 'journey' | 'menu' | 'settings' | null;
+    view?: 'hero' | 'map' | 'menu' | 'sources' | 'submit' | 'settings' | null;
     province?: string | null;
     factName?: string;
     lang?: AppLanguage;
@@ -178,8 +178,10 @@ export function updateBrowserUrl(
   if (isEn) {
     if (options.factName) {
       document.title = `${options.factName} | Kurdistan Historical Map`;
-    } else if (options.view === 'journey') {
-      document.title = `Historical Journey & Eras of Kurdistan | Kurdistan Historical Map`;
+    } else if (options.view === 'sources') {
+      document.title = `Sources & Bibliography | Kurdistan Info Map`;
+    } else if (options.view === 'submit') {
+      document.title = `Send a Topic | Kurdistan Info Map`;
     } else if (options.view === 'menu') {
       document.title = `Directory of Kurdish Principalities & Cities | Kurdistan Historical Map`;
     } else if (options.view === 'map') {
@@ -190,8 +192,10 @@ export function updateBrowserUrl(
   } else {
     if (options.factName) {
       document.title = `${options.factName} | نەخشەی مێژوویی کوردستان`;
-    } else if (options.view === 'journey') {
-      document.title = `زانیاری و سەردەمەکانی کوردستان | نەخشەی مێژوویی کوردستان`;
+    } else if (options.view === 'sources') {
+      document.title = `سەرچاوە بەکارهاتووەکان | نەخشەی مێژوویی کوردستان`;
+    } else if (options.view === 'submit') {
+      document.title = `ناردنی بابەت | نەخشەی مێژوویی کوردستان`;
     } else if (options.view === 'menu') {
       document.title = `پێڕستی میرنشین و شارەکانی کوردستان | نەخشەی مێژوویی کوردستان`;
     } else if (options.view === 'map') {

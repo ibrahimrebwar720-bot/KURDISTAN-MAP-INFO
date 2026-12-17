@@ -3,7 +3,7 @@ import {
   CollectionItem,
   getUnifiedCategories,
   getCategoryInfo,
-  ADMIN_SECRET_CODE,
+  isPhotoOnlyFact,
   PhotoSubmission,
 } from '../types/history';
 import { inferCenturyAndYearForFact } from '../utils/centuryUtils';
@@ -16,7 +16,6 @@ const STORAGE_KEYS = {
   FACTS_EN: 'kurdish_history_facts_en_v1',
   COLLECTIONS: 'kurdish_history_collections_v1',
   COLLECTIONS_EN: 'kurdish_history_collections_en_v1',
-  ADMIN_ACTIVE: 'kurdish_history_admin_active_v1',
   PHOTO_SUBMISSIONS: 'kurdish_history_photo_submissions_v1',
 };
 
@@ -218,14 +217,22 @@ export function sanitizeFact(fact: any, lang: AppLanguage = 'ckb'): FactItem {
   const latNum = Number(reconciled?.lat);
   const lngNum = Number(reconciled?.lng);
   const dateInfo = inferCenturyAndYearForFact(reconciled, lang);
+  const isPhotoOnly = isPhotoOnlyFact(reconciled);
   const cat = getCategoryInfo(reconciled, lang);
 
   return {
     ...reconciled,
     lat: Number.isFinite(latNum) && latNum >= -90 && latNum <= 90 ? latNum : 36.8,
     lng: Number.isFinite(lngNum) && lngNum >= -180 && lngNum <= 180 ? lngNum : 44.5,
+    isPhotoOnly: isPhotoOnly ? true : undefined,
     category: cat.id,
-    tag: cat.id,
+    tag: isPhotoOnly
+      ? reconciled?.tag === 'Historical Photo' || reconciled?.tag === 'وێنەی مێژوویی'
+        ? reconciled.tag
+        : lang === 'en'
+          ? 'Historical Photo'
+          : 'وێنەی مێژوویی'
+      : cat.id,
     collectionId: cat.id,
     year: reconciled?.year || dateInfo.year,
     century: reconciled?.century || dateInfo.century,
@@ -356,6 +363,8 @@ function writeStoredFactsNow(facts: FactItem[], key: string): void {
         desc: (f.desc || '').slice(0, 160),
         region: f.region,
         provinceId: f.provinceId,
+        districtId: f.districtId,
+        district: f.district,
         parentFactId: f.parentFactId,
         relatedFactIds: f.relatedFactIds,
         imageUrl: f.imageUrl,
@@ -471,28 +480,12 @@ export function deleteSingleCollection(colId: string, lang: AppLanguage = 'ckb')
   return updated;
 }
 
-export function getAdminState(): boolean {
+export function clearLegacyAdminStorage(): void {
   try {
-    return sessionStorage.getItem(STORAGE_KEYS.ADMIN_ACTIVE) === 'true';
+    sessionStorage.removeItem('kurdish_history_admin_active_v1');
   } catch {
-    return false;
+    // ignore storage errors
   }
-}
-
-export function setAdminState(active: boolean): void {
-  try {
-    if (active) {
-      sessionStorage.setItem(STORAGE_KEYS.ADMIN_ACTIVE, 'true');
-    } else {
-      sessionStorage.removeItem(STORAGE_KEYS.ADMIN_ACTIVE);
-    }
-  } catch (e) {
-    console.error('Failed to set admin state:', e);
-  }
-}
-
-export function verifyAdminCode(code: string): boolean {
-  return code.trim() === ADMIN_SECRET_CODE;
 }
 
 export function loadStoredSubmissions(): PhotoSubmission[] {

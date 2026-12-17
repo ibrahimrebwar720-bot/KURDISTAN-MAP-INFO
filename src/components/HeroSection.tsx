@@ -1,15 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import {
-  Map,
-  BookOpen,
-  SlidersHorizontal,
-  History,
-  ArrowRight,
-  ArrowLeft,
-  ArrowUpRight,
-  Sun,
-  Moon,
-} from 'lucide-react';
+import { Camera, SlidersHorizontal } from 'lucide-react';
 import { FactItem } from '../data/kurdishHistoryData';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -25,6 +15,8 @@ const LOCAL_HERO_IMAGES: string[] = Object.keys(localHeroImageModules)
   .map((key) => localHeroImageModules[key])
   .filter(Boolean);
 
+export const HAS_LOCAL_HERO_PHOTOS = LOCAL_HERO_IMAGES.length > 0;
+
 const HERO_MOTION_CLASSES = [
   'hero-move-rtl',
   'hero-move-ltr',
@@ -34,21 +26,22 @@ const HERO_MOTION_CLASSES = [
 
 interface Props {
   facts: FactItem[];
-  onEnterMap: () => void;
-  onOpenMenu: () => void;
+  onEnterMap?: () => void;
+  onOpenMenu?: () => void;
   onOpenSettings: () => void;
-  onOpenJourney?: () => void;
+  onOpenSources?: () => void;
   onSelectFactFromHero?: (fact: FactItem) => void;
   onSearchToDirectory?: (query: string) => void;
+  cameraMouseEnabled?: boolean;
+  onToggleCameraMouse?: () => void;
 }
 
 const HeroSectionInner: React.FC<Props> = ({
-  onEnterMap,
-  onOpenMenu,
   onOpenSettings,
-  onOpenJourney,
+  cameraMouseEnabled = false,
+  onToggleCameraMouse,
 }) => {
-  const { colorMode, toggleColorMode } = useTheme();
+  const { colorMode } = useTheme();
   const { language, isEn, dir, setLanguage } = useLanguage();
   const isDark = colorMode === 'dark';
 
@@ -144,7 +137,6 @@ const HeroSectionInner: React.FC<Props> = ({
     return () => window.clearInterval(timer);
   }, [firstSlideLoaded, isPageVisible]);
 
-  const ForwardArrow = isEn ? ArrowRight : ArrowLeft;
   // Use dark editorial contrast whenever local photographs are shown OR dark mode is active
   const useDarkSurface = hasLocalPhotos || isDark;
 
@@ -152,7 +144,7 @@ const HeroSectionInner: React.FC<Props> = ({
     <section
       id="hero-section"
       dir={dir}
-      className={`fixed inset-0 z-40 w-full h-full overflow-hidden flex flex-col font-sans transition-colors duration-200 ${
+      className={`absolute inset-0 z-30 w-full h-full overflow-hidden flex flex-col font-sans transition-colors duration-200 ${
         useDarkSurface
           ? 'preserve-contrast bg-[#070a12] text-white'
           : 'bg-[#f6f3ec] text-slate-900'
@@ -197,7 +189,7 @@ const HeroSectionInner: React.FC<Props> = ({
               className="absolute inset-0"
               style={{
                 background:
-                  'linear-gradient(180deg, rgba(6,9,18,0.72) 0%, rgba(6,9,18,0.36) 46%, rgba(6,9,18,0.82) 100%)',
+                  'linear-gradient(180deg, rgba(6,9,18,0.58) 0%, rgba(6,9,18,0.34) 46%, rgba(6,9,18,0.52) 100%)',
               }}
             />
           </>
@@ -213,50 +205,32 @@ const HeroSectionInner: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Scrollable Foreground Container (avoids nested fixed layers inside overflow-y-auto on mobile) */}
+      {/* Scrollable Foreground Container + Grounded Bottom Navigation */}
       <div
-        className="relative z-10 flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden flex flex-col"
+        className="relative z-10 flex-1 min-h-0 w-full flex flex-col overflow-hidden"
         style={{
-          WebkitOverflowScrolling: 'touch',
           paddingTop: 'env(safe-area-inset-top)',
-          paddingBottom: 'env(safe-area-inset-bottom)',
         }}
       >
-        {/* Minimal Top Utility Bar (no duplicate logo/brand text) */}
-        <header className="relative z-20 w-full max-w-6xl mx-auto px-4 sm:px-8 pt-4 sm:pt-5 flex items-center justify-end shrink-0">
-          <div className="flex items-center gap-2" dir="ltr">
-            <button
-              type="button"
-              onClick={toggleColorMode}
-              className={`h-9 w-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
-                useDarkSurface
-                  ? 'bg-white/10 hover:bg-white/20 border-white/15 text-amber-300'
-                  : 'bg-white/80 hover:bg-white border-slate-300/80 text-amber-700 shadow-xs'
-              }`}
-              title={isDark ? (isEn ? 'Light Mode' : 'دۆخی ڕووناک') : isEn ? 'Dark Mode' : 'دۆخی تاریک'}
-              aria-label={isDark ? (isEn ? 'Light Mode' : 'دۆخی ڕووناک') : isEn ? 'Dark Mode' : 'دۆخی تاریک'}
-            >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
+        {/* Top Utility Bar (Language Switcher & Settings) */}
+        <header className="relative z-20 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-3.5 sm:pt-4 flex items-center justify-end gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0" dir="ltr">
             <div
-              className={`flex items-center p-0.5 rounded-lg border ${
-                useDarkSurface
-                  ? 'bg-black/45 border-white/15'
-                  : 'bg-white/80 border-slate-300/80 shadow-xs'
+              className={`clear-glass-pill flex items-center p-0.5 rounded-lg ${
+                useDarkSurface ? 'preserve-contrast' : ''
               }`}
             >
               <button
                 type="button"
                 onClick={() => setLanguage('ckb')}
-                className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                className={`px-2 sm:px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                   language === 'ckb'
                     ? useDarkSurface
                       ? 'bg-amber-400 text-slate-950'
-                      : 'bg-amber-700 text-white'
+                      : 'bg-amber-700 text-white preserve-contrast'
                     : useDarkSurface
-                    ? 'text-slate-200 hover:text-white'
-                    : 'text-slate-700 hover:text-slate-950'
+                    ? 'text-white/90 hover:text-white'
+                    : 'text-slate-800 hover:text-slate-950'
                 }`}
               >
                 کوردی
@@ -264,192 +238,151 @@ const HeroSectionInner: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setLanguage('en')}
-                className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                className={`px-2 sm:px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                   language === 'en'
                     ? useDarkSurface
                       ? 'bg-amber-400 text-slate-950'
-                      : 'bg-amber-700 text-white'
+                      : 'bg-amber-700 text-white preserve-contrast'
                     : useDarkSurface
-                    ? 'text-slate-200 hover:text-white'
-                    : 'text-slate-700 hover:text-slate-950'
+                    ? 'text-white/90 hover:text-white'
+                    : 'text-slate-800 hover:text-slate-950'
                 }`}
               >
                 EN
               </button>
             </div>
 
+            {onToggleCameraMouse && (
+              <button
+                type="button"
+                onClick={onToggleCameraMouse}
+                aria-pressed={cameraMouseEnabled}
+                className={`clear-glass-pill h-9 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/75 ${
+                  cameraMouseEnabled
+                    ? useDarkSurface
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-amber-700 text-white preserve-contrast'
+                    : useDarkSurface
+                    ? 'preserve-contrast text-white hover:bg-white/15'
+                    : 'text-slate-800 hover:text-slate-950'
+                }`}
+                title={
+                  isEn
+                    ? 'Camera Mouse (control cursor with your finger)'
+                    : 'ماوس کامێرا (کۆنترۆڵکردنی ماوس بە پەنجە)'
+                }
+              >
+                <Camera
+                  className={`w-4 h-4 shrink-0 ${
+                    cameraMouseEnabled
+                      ? 'text-current'
+                      : useDarkSurface
+                      ? 'text-amber-300'
+                      : 'text-amber-700'
+                  }`}
+                />
+                <span>
+                  {isEn
+                    ? cameraMouseEnabled
+                      ? 'Cam ON'
+                      : 'Camera Mouse'
+                    : cameraMouseEnabled
+                    ? 'ماوس کامێرا ON'
+                    : 'ماوس کامێرا'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onOpenSettings}
-              className={`h-9 px-3 rounded-lg border flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
+              className={`clear-glass-pill h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/75 ${
                 useDarkSurface
-                  ? 'bg-white/10 hover:bg-white/20 border-white/15 text-slate-100'
-                  : 'bg-white/80 hover:bg-white border-slate-300/80 text-slate-800 shadow-xs'
+                  ? 'preserve-contrast text-white hover:bg-white/15'
+                  : 'text-slate-800 hover:text-slate-950'
               }`}
               title={isEn ? 'Settings' : 'ڕێکخستنەکان'}
+              aria-label={isEn ? 'Settings' : 'ڕێکخستنەکان'}
             >
               <SlidersHorizontal
-                className={`w-3.5 h-3.5 ${useDarkSurface ? 'text-amber-300' : 'text-amber-700'}`}
+                className={`w-4 h-4 ${useDarkSurface ? 'text-amber-300' : 'text-amber-700'}`}
               />
-              <span className="hidden sm:inline">{isEn ? 'Settings' : 'ڕێکخستن'}</span>
             </button>
           </div>
         </header>
 
-        {/* Main Hero Area: Upper Emblem & Masthead + Bottom Navigation Actions */}
-        <div className="relative z-20 flex-1 min-h-min flex flex-col items-center justify-between px-4 sm:px-6 pt-6 sm:pt-10 pb-8 sm:pb-12 text-center max-w-3xl mx-auto w-full">
-          {/* Top Focal Masthead */}
-          <div className="flex flex-col items-center">
-            <img
-              src="/pwa-512x512.png"
-              alt="Kurdistan Info Map"
-              width={512}
-              height={501}
-              decoding="async"
-              className="w-24 h-24 sm:w-32 sm:h-32 md:w-36 md:h-36 rounded-2xl sm:rounded-3xl object-contain mb-4 drop-shadow-[0_8px_28px_rgba(245,158,11,0.38)]"
-            />
-            <h1
-              dir="ltr"
-              style={{ fontFamily: "'Cinzel', 'Playfair Display', 'Noto Serif', Georgia, serif" }}
-              className={`font-bold text-3xl sm:text-5xl md:text-6xl tracking-wide leading-tight ${
-                useDarkSurface
-                  ? 'text-white drop-shadow-[0_6px_24px_rgba(0,0,0,0.85)]'
-                  : 'text-slate-950'
-              }`}
-            >
-              Kurdistan{' '}
-              <span className={useDarkSurface ? 'text-amber-400' : 'text-amber-700'}>Info Map</span>
-            </h1>
-            <p
-              dir={isEn ? 'ltr' : 'rtl'}
-              className={`mt-2.5 text-xs sm:text-sm md:text-base font-medium ${
-                isEn ? 'tracking-[0.22em] uppercase' : 'tracking-normal'
-              } ${
-                useDarkSurface
-                  ? 'text-amber-100/90 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]'
-                  : 'text-slate-700'
-              }`}
-            >
-              {isEn ? 'KURDISTAN . CULTURE . HISTORY' : 'کوردستان . کلتوور . مێژوو'}
-            </p>
-          </div>
-
-          {/* Bottom Primary CTA + Secondary Actions */}
-          <div className="flex flex-col items-center gap-3.5 w-full pt-8">
-            <button
-              type="button"
-              onClick={onEnterMap}
-              className={`inline-flex items-center justify-center gap-2.5 px-10 py-3.5 rounded-xl font-black text-sm sm:text-base transition-all cursor-pointer active:scale-[0.98] ${
-                useDarkSurface
-                  ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.30)]'
-                  : 'bg-amber-700 hover:bg-amber-800 text-white shadow-[0_10px_24px_rgba(180,83,9,0.22)]'
-              }`}
-            >
-              <Map className="w-5 h-5 shrink-0" />
-              <span>{isEn ? 'Map' : 'نــەخشـە'}</span>
-              <ForwardArrow className="w-4 h-4 shrink-0" />
-            </button>
-
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={onOpenMenu}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+        {/* Main Hero Center Area: Emblem, Masthead & Telegram Link */}
+        <div
+          className="relative z-10 flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden flex flex-col pb-20 sm:pb-24"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
+          <div className="relative z-20 flex-1 min-h-min flex flex-col items-center justify-center px-4 sm:px-6 py-6 sm:py-10 text-center max-w-3xl mx-auto w-full">
+            {/* Focal Masthead */}
+            <div className="flex flex-col items-center">
+              <img
+                src="/pwa-192x192.png"
+                alt="Kurdistan Info Map"
+                width={192}
+                height={188}
+                decoding="async"
+                className="w-24 h-24 sm:w-32 sm:h-32 md:w-36 md:h-36 rounded-2xl sm:rounded-3xl object-contain mb-4 drop-shadow-[0_8px_28px_rgba(245,158,11,0.38)]"
+              />
+              <h1
+                dir="ltr"
+                style={{ fontFamily: "'Cinzel', 'Playfair Display', 'Noto Serif', Georgia, serif" }}
+                className={`font-bold text-3xl sm:text-5xl md:text-6xl tracking-wide leading-tight ${
                   useDarkSurface
-                    ? 'bg-white/[0.06] hover:bg-white/[0.12] border-white/15 text-slate-200 hover:text-white'
-                    : 'bg-white/80 hover:bg-white border-slate-300/80 text-slate-800 hover:text-slate-950 shadow-xs'
+                    ? 'text-white drop-shadow-[0_6px_24px_rgba(0,0,0,0.85)]'
+                    : 'text-slate-950'
                 }`}
               >
-                <BookOpen
-                  className={`w-4 h-4 shrink-0 ${useDarkSurface ? 'text-amber-400' : 'text-amber-700'}`}
-                />
-                <span>{isEn ? 'Archive Directory' : 'ئەرشیف و پێڕست'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => (onOpenJourney ? onOpenJourney() : onEnterMap())}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                Kurdistan{' '}
+                <span className={useDarkSurface ? 'text-amber-400' : 'text-amber-700'}>Info Map</span>
+              </h1>
+              <p
+                dir={isEn ? 'ltr' : 'rtl'}
+                className={`mt-2.5 text-xs sm:text-sm md:text-base font-medium ${
+                  isEn ? 'tracking-[0.22em] uppercase' : 'tracking-normal'
+                } ${
                   useDarkSurface
-                    ? 'bg-white/[0.06] hover:bg-white/[0.12] border-white/15 text-slate-200 hover:text-white'
-                    : 'bg-white/80 hover:bg-white border-slate-300/80 text-slate-800 hover:text-slate-950 shadow-xs'
+                    ? 'text-amber-100/90 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]'
+                    : 'text-slate-700'
                 }`}
               >
-                <History
-                  className={`w-4 h-4 shrink-0 ${useDarkSurface ? 'text-amber-400' : 'text-amber-700'}`}
-                />
-                <span>{isEn ? 'Info' : 'زانیاری'}</span>
-              </button>
+                {isEn ? 'KURDISTAN . CULTURE . HISTORY' : 'کوردستان . کلتوور . مێژوو'}
+              </p>
+            </div>
+
+            {/* Telegram Link */}
+            <div className="flex flex-col items-center w-full mt-8 sm:mt-10">
+              <a
+                href="https://t.me/kurdistaninfohistorybot"
+                target="_blank"
+                rel="noopener noreferrer"
+                title={isEn ? 'We are on Telegram . Get the latest topics' : 'ئێمە لە تێلیگرام . نوێترین بابەتت پێ دەگات'}
+                className={`group inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-xs sm:text-sm font-bold transition-colors backdrop-blur-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/75 ${
+                  useDarkSurface
+                    ? 'bg-white/[0.08] hover:bg-white/[0.14] border-white/15 hover:border-sky-300/50 text-slate-100 hover:text-white'
+                    : 'bg-white/85 hover:bg-white border-slate-300/80 hover:border-sky-500/60 text-slate-800 hover:text-slate-950 shadow-xs'
+                }`}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  className={`w-4 h-4 shrink-0 fill-current transition-colors ${
+                    useDarkSurface ? 'text-sky-400 group-hover:text-sky-300' : 'text-sky-600'
+                  }`}
+                  aria-hidden="true"
+                >
+                  <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
+                </svg>
+                <span>
+                  {isEn
+                    ? 'We are on Telegram . Get latest topics'
+                    : 'ئێمە لە تێلیگرام . نوێترین بابەتت پێ دەگات'}
+                </span>
+              </a>
             </div>
           </div>
-        </div>
-
-        {/* Bottom Corner Telegram Invite Strip (single-line, compact on mobile, luminous, no @username) */}
-        <div className="relative z-20 w-full max-w-6xl mx-auto px-3 sm:px-8 pb-3 sm:pb-5 pt-1 flex justify-start shrink-0">
-          <a
-            href="https://t.me/kurdistaninfohistorybot"
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`group preserve-contrast relative overflow-hidden inline-flex items-center gap-1.5 sm:gap-2 max-w-full px-2 py-1.5 sm:px-3 sm:py-1.5 rounded-lg border bg-gradient-to-br transition-all duration-300 hover:-translate-y-0.5 ${
-              useDarkSurface
-                ? 'from-[#0b182e]/95 via-[#10284a]/90 to-[#0b1b34]/95 border-sky-300/45 hover:border-sky-200/85 text-slate-50 shadow-[0_0_20px_rgba(56,189,248,0.26),0_4px_14px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(186,230,253,0.34)] hover:shadow-[0_0_28px_rgba(56,189,248,0.45),0_8px_20px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(224,242,254,0.55)]'
-                : 'from-white via-[#f0f9ff] to-[#e0f2fe] border-sky-400/70 hover:border-sky-500 text-slate-900 shadow-[0_0_16px_rgba(14,165,233,0.18),0_3px_10px_rgba(15,23,42,0.08),inset_0_1px_0_rgba(255,255,255,1)] hover:shadow-[0_0_24px_rgba(14,165,233,0.32),0_6px_16px_rgba(15,23,42,0.12),inset_0_1px_0_rgba(255,255,255,1)]'
-            }`}
-          >
-            {/* Top specular hairline */}
-            <span
-              aria-hidden="true"
-              className={`pointer-events-none absolute inset-x-2.5 top-0 h-[1px] bg-gradient-to-r from-transparent ${
-                useDarkSurface ? 'via-sky-200/85' : 'via-sky-400/75'
-              } to-transparent`}
-            />
-
-            {/* Subtle compositor-only diagonal light sweep */}
-            <span
-              aria-hidden="true"
-              className={`pointer-events-none absolute inset-y-0 left-0 w-1/3 telegram-sheen-sweep motion-reduce:hidden ${
-                useDarkSurface
-                  ? 'bg-gradient-to-r from-transparent via-sky-200/20 to-transparent'
-                  : 'bg-gradient-to-r from-transparent via-white/80 to-transparent'
-              }`}
-            />
-
-            <span
-              className={`relative w-5 h-5 sm:w-6 sm:h-6 rounded flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-sky-600 transition-transform duration-300 group-hover:scale-105 ${
-                useDarkSurface
-                  ? 'shadow-[0_0_12px_rgba(56,189,248,0.55),inset_0_1px_0_rgba(255,255,255,0.45)]'
-                  : 'shadow-[0_0_10px_rgba(14,165,233,0.35),inset_0_1px_0_rgba(255,255,255,0.5)]'
-              }`}
-              aria-hidden="true"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white fill-current drop-shadow-[0_1px_1px_rgba(0,0,0,0.2)]"
-                aria-hidden="true"
-              >
-                <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
-              </svg>
-            </span>
-
-            <span
-              className={`relative min-w-0 truncate whitespace-nowrap text-[9.5px] min-[390px]:text-[10.5px] sm:text-[11px] font-semibold leading-none ${
-                useDarkSurface
-                  ? 'text-slate-100 group-hover:text-white'
-                  : 'text-slate-900 group-hover:text-slate-950'
-              }`}
-            >
-              {isEn
-                ? 'Join us on Telegram to stay updated with our latest posts'
-                : 'بۆ ئاگاداربوون لە دوایین بڵاوکراوەکانمان لە تێلیگرام لەگەڵمان بن'}
-            </span>
-
-            <ArrowUpRight
-              className={`relative w-3 h-3 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 ${
-                useDarkSurface ? 'text-sky-300' : 'text-sky-600'
-              }`}
-              aria-hidden="true"
-            />
-          </a>
         </div>
       </div>
     </section>

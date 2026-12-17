@@ -9,6 +9,7 @@ import {
   ProvinceItem,
   getProvincesWithCounts,
   filterFactsByProvince,
+  getCleanLocationLabel,
 } from '../data/kurdishProvincesData';
 import { ProvinceSelectorModal } from './ProvinceSelectorModal';
 import type { AdminToolsModalKind } from './FactsListAdminModals';
@@ -30,7 +31,7 @@ import {
   Compass,
   Sparkles,
   Link2,
-  SlidersHorizontal,
+  Layers,
   LayoutGrid,
   List,
   Image as ImageIcon,
@@ -45,6 +46,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
+import { KurdistanSearchButton } from './KurdistanSearchButton';
 
 const FactsListAdminModals = React.lazy(() =>
   import('./FactsListAdminModals').then((m) => ({
@@ -129,7 +131,6 @@ const FactsListInner: React.FC<Props> = ({
   pendingSubmissionsCount,
   onOpenEditFact,
   onSendToTelegram,
-  onClose,
   onLogoutAdmin,
   onFactsLocationsFixed,
   onFactsDatesFixed,
@@ -329,6 +330,27 @@ const FactsListInner: React.FC<Props> = ({
     return getProvincesWithCounts(facts, language);
   }, [facts, language, provinceCacheTick]);
 
+  const activeCategoryObj = useMemo(
+    () => localizedCategories.find((c) => c.id === categoryFilter),
+    [localizedCategories, categoryFilter]
+  );
+
+  const activeProvinceLabel = useMemo(() => {
+    if (provinceFilter === 'all') return isEn ? 'All Provinces' : 'هەموو پارێزگاکان';
+    const found =
+      provincesWithCounts.kurdistanProvinces.find((p) => p.id === provinceFilter) ||
+      provincesWithCounts.outsideProvinces.find((p) => p.id === provinceFilter);
+    return found ? (isEn ? found.nameEn : found.name) : provinceFilter;
+  }, [provincesWithCounts, provinceFilter, isEn]);
+
+  const activeSortLabel = useMemo(() => {
+    if (sortBy === 'year_desc') return isEn ? 'Newest → Oldest' : 'ساڵ (نوێ بۆ کۆن)';
+    if (sortBy === 'latest_added') return isEn ? 'Recently Added' : 'نوێترین تۆمارکراو';
+    if (sortBy === 'category') return isEn ? 'By Category' : 'بەپێی پۆلێن';
+    if (sortBy === 'num') return isEn ? 'Default Order' : 'ڕیزبەندیی سەرەتا';
+    return isEn ? 'Oldest → Newest' : 'ساڵ (کۆن بۆ نوێ)';
+  }, [sortBy, isEn]);
+
   // Pre-index search blobs, chronological years, categories, and display thumbnails once per dataset/language change
   const indexedFacts = useMemo(() => {
     return facts.map((fact) => {
@@ -442,76 +464,208 @@ const FactsListInner: React.FC<Props> = ({
     >
       {/* Unified Archive Catalog Search & Filter Header (Navbar handles global Home/Lang/Theme) */}
       <header
-        className={`border-b shrink-0 z-20 shadow-sm transition-colors ${
+        className={`pt-11 sm:pt-12 border-b shrink-0 z-20 shadow-sm transition-colors ${
           isDark
             ? 'bg-[#070b16]/95 border-white/[0.08]'
             : 'bg-white border-slate-200'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-3 sm:px-5 lg:px-6 py-2.5 sm:py-3.5 flex flex-col gap-2.5">
-          {/* Row 1: Section Heading + Live Search + View Toggle + Admin Tools */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-5 lg:px-6 py-2 sm:py-3 flex flex-col gap-2">
+          {/* Unified Single-Row Archive Toolbar (Heading + Start-Anchored Search | Compact Filter Strip + View Toggle + Admin) */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Start Cluster: Desktop Heading + Right-Anchored Expandable Search */}
             <div className="flex items-center gap-2.5 min-w-0">
-              <div
-                className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
-                  isDark
-                    ? 'bg-amber-500/15 border-amber-400/30 text-amber-300'
-                    : 'bg-amber-100 border-amber-300 text-amber-800'
-                }`}
-              >
-                <BookOpen className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h2 className={`text-sm sm:text-base font-extrabold font-heading truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                    {isEn ? 'Archive Directory' : 'ئەرشیفی دەسەڵاتەکان'}
-                  </h2>
-                  <span className={`font-mono text-xs ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>·</span>
-                  <span className={`text-xs font-mono tabular-nums font-bold ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>
-                    {formatDigits(filteredFacts.length, language)} / {formatDigits(facts.length, language)}
-                  </span>
+              <div className="hidden sm:flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
+                    isDark
+                      ? 'bg-amber-500/15 border-amber-400/30 text-amber-300'
+                      : 'bg-amber-100 border-amber-300 text-amber-800'
+                  }`}
+                >
+                  <BookOpen className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h2 className={`text-sm sm:text-base font-extrabold font-heading truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      {isEn ? 'Archive' : 'ئەرشیف'}
+                    </h2>
+                    <span className={`font-mono text-xs ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>·</span>
+                    <span className={`text-xs font-mono tabular-nums font-bold ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>
+                      {formatDigits(filteredFacts.length, language)} / {formatDigits(facts.length, language)}
+                    </span>
+                  </div>
                 </div>
               </div>
+
+              {/* Expandable Icon-Only Search with Right-to-Left Kurdistan -> Magnifier Morph */}
+              <KurdistanSearchButton
+                variant="archive"
+                value={searchTerm}
+                onChange={setSearchTerm}
+                placeholder={
+                  isEn
+                    ? `Search (${formatDigits(filteredFacts.length, language)})...`
+                    : `گەڕان (${formatDigits(filteredFacts.length, language)})...`
+                }
+                openAriaLabel={isEn ? 'Search archive' : 'گەڕان لە ئەرشیف'}
+                clearOrCloseTitle={searchTerm ? (isEn ? 'Clear search' : 'سڕینەوە') : isEn ? 'Close search' : 'داخستن'}
+              />
             </div>
 
-            {/* Controls Cluster: Search Input next to Cards/List Switcher + Admin Tools */}
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 flex-1 sm:flex-initial justify-end">
-              {/* Search Input next to Cards/List button */}
-              <div className="relative flex-1 min-w-[160px] sm:w-56 md:w-64 sm:flex-initial">
-                <Search className={`w-4 h-4 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none ${isDark ? 'text-slate-400' : 'text-slate-500'}`} />
-                <input
-                  type="text"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder={
-                    isEn
-                      ? 'Search dynasty, leader, city, or year...'
-                      : 'گەڕان بەپێی ناو، سەرکردە، شار یان ساڵ...'
-                  }
-                  className={`w-full text-xs ps-9 pe-8 py-2 rounded-xl border focus:outline-none transition-all text-start h-9 ${
-                    isDark
-                      ? 'bg-white/[0.05] hover:bg-white/[0.08] text-slate-100 placeholder:text-slate-500 border-white/[0.1] focus:border-amber-400'
-                      : 'bg-slate-50 hover:bg-white text-slate-900 placeholder:text-slate-400 border-slate-300 focus:bg-white focus:border-amber-500 font-medium'
+            {/* End Cluster: Compact Icon Filter Strip + View Toggle + Admin Tools */}
+            <div className="flex flex-wrap items-center gap-1.5 ms-auto justify-end min-w-0">
+
+              {/* Compact Icon-Only Strip: Category | Province | Sort (+ Clear) */}
+              <div
+                className={`h-8.5 p-0.5 rounded-xl border flex items-center gap-0.5 shrink-0 ${
+                  isDark
+                    ? 'bg-white/[0.04] border-white/[0.1]'
+                    : 'bg-slate-100/90 border-slate-300 shadow-xs'
+                }`}
+              >
+                {/* 1. Category Icon Picker */}
+                <div
+                  className={`relative w-7.5 h-7.5 rounded-lg flex items-center justify-center transition-colors ${
+                    categoryFilter !== 'all'
+                      ? isDark
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-amber-100 text-amber-900'
+                      : isDark
+                      ? 'text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                      : 'text-slate-700 hover:bg-white hover:text-slate-950'
                   }`}
-                />
-                {searchTerm && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchTerm('')}
-                    className={`absolute end-2.5 top-1/2 -translate-y-1/2 p-1 cursor-pointer ${
-                      isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-900'
-                    }`}
-                    title={isEn ? 'Clear search' : 'سڕینەوە'}
+                  title={
+                    categoryFilter !== 'all'
+                      ? `${isEn ? 'Category' : 'پۆلێن'}: ${activeCategoryObj?.name || categoryFilter}`
+                      : isEn
+                      ? 'Filter by category'
+                      : 'فلتەر بەپێی پۆلێن'
+                  }
+                >
+                  <Layers className={`w-3.5 h-3.5 pointer-events-none ${categoryFilter !== 'all' ? (isDark ? 'text-amber-300' : 'text-amber-800') : ''}`} />
+                  {categoryFilter !== 'all' && (
+                    <span className="preserve-circle absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-amber-500 pointer-events-none" />
+                  )}
+                  <select
+                    aria-label={isEn ? 'Filter by category' : 'فلتەر بەپێی پۆلێن'}
+                    value={categoryFilter}
+                    onChange={(e) => handleCategoryChange(e.target.value)}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                    <option value="all" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
+                      {isEn ? `All Categories (${formatDigits(facts.length, language)})` : `هەموو پۆلێنەکان (${facts.length})`}
+                    </option>
+                    {localizedCategories.filter((c) => c.id !== 'all').map((cat) => (
+                      <option key={cat.id} value={cat.id} className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
+                        {cat.name} ({formatDigits(categoryCounts[cat.id] || 0, language)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className={`w-[1px] h-4 ${isDark ? 'bg-white/10' : 'bg-slate-300'}`} />
+
+                {/* 2. Province Icon Button */}
+                <button
+                  type="button"
+                  onClick={() => setIsProvinceModalOpen(true)}
+                  className={`relative w-7.5 h-7.5 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                    provinceFilter !== 'all'
+                      ? isDark
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-amber-100 text-amber-900'
+                      : isDark
+                      ? 'text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                      : 'text-slate-700 hover:bg-white hover:text-slate-950'
+                  }`}
+                  title={
+                    provinceFilter !== 'all'
+                      ? `${isEn ? 'Province' : 'پارێزگا'}: ${activeProvinceLabel}`
+                      : isEn
+                      ? 'Filter by province'
+                      : 'فلتەر بەپێی پارێزگا'
+                  }
+                  aria-label={isEn ? 'Filter by province' : 'فلتەر بەپێی پارێزگا'}
+                >
+                  <MapPin className={`w-3.5 h-3.5 ${provinceFilter !== 'all' ? (isDark ? 'text-amber-300' : 'text-amber-800') : ''}`} />
+                  {provinceFilter !== 'all' && (
+                    <span className="preserve-circle absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-amber-500" />
+                  )}
+                </button>
+
+                <div className={`w-[1px] h-4 ${isDark ? 'bg-white/10' : 'bg-slate-300'}`} />
+
+                {/* 3. Sort Order Icon Picker */}
+                <div
+                  className={`relative w-7.5 h-7.5 rounded-lg flex items-center justify-center transition-colors ${
+                    sortBy !== 'year_asc'
+                      ? isDark
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-amber-100 text-amber-900'
+                      : isDark
+                      ? 'text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                      : 'text-slate-700 hover:bg-white hover:text-slate-950'
+                  }`}
+                  title={`${isEn ? 'Sort' : 'ڕیزبەندی'}: ${activeSortLabel}`}
+                >
+                  <ArrowUpDown className={`w-3.5 h-3.5 pointer-events-none ${sortBy !== 'year_asc' ? (isDark ? 'text-amber-300' : 'text-amber-800') : ''}`} />
+                  {sortBy !== 'year_asc' && (
+                    <span className="preserve-circle absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-amber-500 pointer-events-none" />
+                  )}
+                  <select
+                    aria-label={isEn ? 'Sort entries' : 'ڕیزبەندی بابەتەکان'}
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortOption)}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  >
+                    <option value="year_asc" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
+                      {isEn ? 'Oldest → Newest' : 'ساڵ (کۆن بۆ نوێ)'}
+                    </option>
+                    <option value="year_desc" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
+                      {isEn ? 'Newest → Oldest' : 'ساڵ (نوێ بۆ کۆن)'}
+                    </option>
+                    <option value="latest_added" className={isDark ? 'bg-[#0c101d] text-amber-300 font-bold' : 'bg-white text-amber-900 font-bold'}>
+                      {isEn ? 'Recently Added' : 'نوێترین تۆمارکراو'}
+                    </option>
+                    <option value="category" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
+                      {isEn ? 'By Category' : 'بەپێی پۆلێن'}
+                    </option>
+                    <option value="num" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
+                      {isEn ? 'Default Order' : 'ڕیزبەندیی سەرەتا'}
+                    </option>
+                  </select>
+                </div>
+
+                {isFilterActive && (
+                  <>
+                    <div className={`w-[1px] h-4 ${isDark ? 'bg-white/10' : 'bg-slate-300'}`} />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleCategoryChange('all');
+                        handleProvinceChange('all');
+                        setSearchTerm('');
+                      }}
+                      className={`w-7 h-7.5 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                        isDark
+                          ? 'text-amber-300 hover:bg-amber-500/20'
+                          : 'text-amber-800 hover:bg-amber-100'
+                      }`}
+                      title={isEn ? 'Clear all filters' : 'پاککردنەوەی فلتەر'}
+                      aria-label={isEn ? 'Clear all filters' : 'پاککردنەوەی فلتەر'}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </>
                 )}
               </div>
 
+              {/* Cards / List Switcher (Icon-Only) */}
               <button
                 type="button"
                 onClick={() => setViewMode((prev) => (prev === 'grid' ? 'list' : 'grid'))}
-                className={`h-9 px-2.5 sm:px-3 flex items-center gap-1.5 rounded-xl border transition-all cursor-pointer active:scale-95 text-xs font-bold shrink-0 ${
+                className={`h-8.5 w-8.5 flex items-center justify-center rounded-xl border transition-all cursor-pointer active:scale-95 shrink-0 ${
                   isDark
                     ? 'bg-white/[0.06] hover:bg-white/[0.12] text-amber-300 border-white/10'
                     : 'bg-slate-100 hover:bg-slate-200 text-amber-900 border-slate-300 shadow-xs'
@@ -525,17 +679,20 @@ const FactsListInner: React.FC<Props> = ({
                     ? 'Switch to card grid'
                     : 'گۆڕین بۆ کارتەکان'
                 }
+                aria-label={
+                  viewMode === 'grid'
+                    ? isEn
+                      ? 'Switch to list view'
+                      : 'گۆڕین بۆ لیست'
+                    : isEn
+                    ? 'Switch to card grid'
+                    : 'گۆڕین بۆ کارتەکان'
+                }
               >
                 {viewMode === 'grid' ? (
-                  <>
-                    <List className="w-4 h-4" />
-                    <span className="hidden md:inline">{isEn ? 'List' : 'لیست'}</span>
-                  </>
+                  <List className="w-4 h-4" />
                 ) : (
-                  <>
-                    <LayoutGrid className="w-4 h-4" />
-                    <span className="hidden md:inline">{isEn ? 'Cards' : 'کارتەکان'}</span>
-                  </>
+                  <LayoutGrid className="w-4 h-4" />
                 )}
               </button>
 
@@ -544,7 +701,7 @@ const FactsListInner: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={openLocationFixModal}
-                    className={`h-9 px-2.5 sm:px-3 flex items-center gap-1.5 rounded-xl border font-bold text-xs shadow-sm transition-all cursor-pointer active:scale-95 ${
+                    className={`h-8.5 px-2 sm:px-2.5 flex items-center gap-1 rounded-xl border font-bold text-xs shadow-sm transition-all cursor-pointer active:scale-95 ${
                       overlappingLocationsCount > 0
                         ? isDark
                           ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-400/45'
@@ -555,10 +712,10 @@ const FactsListInner: React.FC<Props> = ({
                     }`}
                     title={isEn ? 'Disperse overlapping map locations inside province boundaries' : 'چاکسازی و پەرتکردنی لۆکەیشنە تێکەڵبووەکان لە ناو سنووری پارێزگاکاندا'}
                   >
-                    <Shuffle className="w-4 h-4 shrink-0" />
-                    <span>{isEn ? 'Fix Locations' : 'چاکسازی لۆکەیشن'}</span>
+                    <Shuffle className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden lg:inline">{isEn ? 'Fix Locations' : 'چاکسازی لۆکەیشن'}</span>
                     {overlappingLocationsCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-md bg-amber-500 text-slate-950 font-black text-[10px] tabular-nums">
+                      <span className="px-1 py-0.2 rounded-md bg-amber-500 text-slate-950 font-black text-[10px] tabular-nums">
                         {formatDigits(overlappingLocationsCount, language)}
                       </span>
                     )}
@@ -567,7 +724,7 @@ const FactsListInner: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={openDateFixModal}
-                    className={`h-9 px-2.5 sm:px-3 flex items-center gap-1.5 rounded-xl border font-bold text-xs shadow-sm transition-all cursor-pointer active:scale-95 ${
+                    className={`h-8.5 px-2 sm:px-2.5 flex items-center gap-1 rounded-xl border font-bold text-xs shadow-sm transition-all cursor-pointer active:scale-95 ${
                       suspiciousDatesPreviewCount > 0
                         ? isDark
                           ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/45'
@@ -578,10 +735,10 @@ const FactsListInner: React.FC<Props> = ({
                     }`}
                     title={isEn ? 'Audit and repair corrupted 1 CE centuries & dates' : 'پشکنین و چاکسازیکردنی سەدە و مێژووە تێکچووەکان (١ی زایینی)'}
                   >
-                    <Calendar className="w-4 h-4 shrink-0" />
-                    <span>{isEn ? 'Fix Dates' : 'چاکسازی سەدە'}</span>
+                    <Calendar className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden lg:inline">{isEn ? 'Fix Dates' : 'چاکسازی سەدە'}</span>
                     {suspiciousDatesPreviewCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-md bg-rose-500 text-white font-black text-[10px] tabular-nums">
+                      <span className="px-1 py-0.2 rounded-md bg-rose-500 text-white font-black text-[10px] tabular-nums">
                         {formatDigits(suspiciousDatesPreviewCount, language)}
                       </span>
                     )}
@@ -590,27 +747,27 @@ const FactsListInner: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={openAiStudio}
-                    className="preserve-contrast h-9 px-2.5 sm:px-3 flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-bold text-xs shadow-sm transition-all cursor-pointer active:scale-95"
+                    className="preserve-contrast h-8.5 px-2 sm:px-2.5 flex items-center gap-1 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-bold text-xs shadow-sm transition-all cursor-pointer active:scale-95"
                     title={isEn ? 'AI Translation Studio' : 'ستۆدیۆی وەرگێڕانی AI'}
                   >
-                    <Languages className="w-4 h-4" />
-                    <span className="hidden lg:inline">{isEn ? 'AI Studio' : 'وەرگێڕانی AI'}</span>
+                    <Languages className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline">{isEn ? 'AI Studio' : 'وەرگێڕانی AI'}</span>
                   </button>
 
                   {onOpenSubmittedPhotos && (
                     <button
                       type="button"
                       onClick={onOpenSubmittedPhotos}
-                      className={`h-9 px-2.5 flex items-center gap-1 rounded-xl font-bold text-xs border transition-all cursor-pointer active:scale-95 ${
+                      className={`h-8.5 px-2 flex items-center gap-1 rounded-xl font-bold text-xs border transition-all cursor-pointer active:scale-95 ${
                         isDark
                           ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/40'
                           : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300'
                       }`}
                       title={isEn ? 'Photo submissions' : 'وێنە نێردراوەکان'}
                     >
-                      <Images className="w-4 h-4 text-amber-500" />
+                      <Images className="w-3.5 h-3.5 text-amber-500" />
                       {typeof pendingSubmissionsCount === 'number' && pendingSubmissionsCount > 0 && (
-                        <span className="px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 font-black text-[10px]">
+                        <span className="px-1 py-0.2 rounded bg-amber-500 text-slate-950 font-black text-[10px]">
                           {formatDigits(pendingSubmissionsCount, language)}
                         </span>
                       )}
@@ -622,24 +779,24 @@ const FactsListInner: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => onOpenAddFact('photo_only')}
-                        className="h-9 px-2.5 sm:px-3 flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 font-extrabold text-xs shadow-xs cursor-pointer active:scale-95"
+                        className="h-8.5 px-2 sm:px-2.5 flex items-center gap-1 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 font-extrabold text-xs shadow-xs cursor-pointer active:scale-95"
                         title={isEn ? 'Add quick photo' : 'زیادکردنی وێنە'}
                       >
-                        <ImageIcon className="w-4 h-4" />
-                        <span className="hidden md:inline">{isEn ? 'Photo' : 'وێنە'}</span>
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span className="hidden xl:inline">{isEn ? 'Photo' : 'وێنە'}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenAddFact('standard')}
-                        className={`h-9 px-2.5 sm:px-3 flex items-center gap-1.5 rounded-xl border font-bold text-xs cursor-pointer active:scale-95 ${
+                        className={`h-8.5 px-2 sm:px-2.5 flex items-center gap-1 rounded-xl border font-bold text-xs cursor-pointer active:scale-95 ${
                           isDark
                             ? 'bg-white/[0.08] hover:bg-white/[0.14] border-white/10 text-white'
                             : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-900 shadow-xs'
                         }`}
                         title={isEn ? 'Add new topic' : 'بابەتی نوێ'}
                       >
-                        <Plus className="w-4 h-4" />
-                        <span className="hidden md:inline">{isEn ? 'Topic' : 'بابەت'}</span>
+                        <Plus className="w-3.5 h-3.5" />
+                        <span className="hidden xl:inline">{isEn ? 'Topic' : 'بابەت'}</span>
                       </button>
                     </>
                   )}
@@ -648,204 +805,26 @@ const FactsListInner: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={onLogoutAdmin}
-                      className={`h-9 px-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      className={`h-8.5 px-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                         isDark
                           ? 'text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 border-rose-800/40'
                           : 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-300'
                       }`}
                       title={isEn ? 'Exit Admin' : 'دەرچوون لە ئەدمین'}
                     >
-                      {isEn ? 'Logout' : 'دەرچوون'}
+                      <span className="hidden md:inline">{isEn ? 'Logout' : 'دەرچوون'}</span>
+                      <X className="w-3.5 h-3.5 md:hidden" />
                     </button>
                   )}
                 </>
               )}
-
-              {onClose && (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className={`hidden sm:flex h-9 w-9 items-center justify-center rounded-xl border transition-all cursor-pointer active:scale-95 ${
-                    isDark
-                      ? 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 hover:text-white border-white/[0.1]'
-                      : 'bg-white hover:bg-slate-100 text-slate-700 hover:text-slate-950 border-slate-300 shadow-xs'
-                  }`}
-                  title={isEn ? 'Back to Map' : 'گەڕانەوە بۆ نەخشە'}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
             </div>
-          </div>
-
-          {/* Row 2: Clean Unified Filters (Category, Province, Sort, Clear) */}
-          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
-            {/* Category Filter */}
-            <div className={`flex items-center gap-1.5 rounded-xl px-2.5 h-9 border text-xs shrink-0 transition-colors ${
-              categoryFilter !== 'all'
-                ? isDark
-                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                  : 'bg-amber-100 border-amber-400 text-amber-950 shadow-xs'
-                : isDark
-                ? 'bg-white/[0.04] hover:bg-white/[0.07] border-white/[0.09]'
-                : 'bg-slate-50 hover:bg-white border-slate-300 shadow-xs'
-            }`}>
-              <SlidersHorizontal className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <select
-                value={categoryFilter}
-                onChange={(e) => handleCategoryChange(e.target.value)}
-                className={`bare-input bg-transparent text-xs font-bold focus:outline-none cursor-pointer pe-1 max-w-[140px] sm:max-w-[180px] truncate ${
-                  isDark ? 'text-slate-100' : 'text-slate-900'
-                }`}
-                title={isEn ? 'Filter by category' : 'فلتەر بەپێی پۆلێن'}
-              >
-                <option value="all" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                  {isEn ? `All Categories (${formatDigits(facts.length, language)})` : `هەموو پۆلێنەکان (${facts.length})`}
-                </option>
-                {localizedCategories.filter((c) => c.id !== 'all').map((cat) => (
-                  <option key={cat.id} value={cat.id} className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                    {cat.name} ({formatDigits(categoryCounts[cat.id] || 0, language)})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Province Filter */}
-            <div className={`flex items-center gap-1.5 rounded-xl px-2.5 h-9 border text-xs shrink-0 transition-colors ${
-              provinceFilter !== 'all'
-                ? isDark
-                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                  : 'bg-amber-100 border-amber-400 text-amber-950 shadow-xs'
-                : isDark
-                ? 'bg-white/[0.04] hover:bg-white/[0.07] border-white/[0.09]'
-                : 'bg-slate-50 hover:bg-white border-slate-300 shadow-xs'
-            }`}>
-              <MapPin className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <select
-                value={provinceFilter}
-                onChange={(e) => handleProvinceChange(e.target.value)}
-                className={`bare-input bg-transparent text-xs font-bold focus:outline-none cursor-pointer pe-1 max-w-[130px] sm:max-w-[165px] truncate ${
-                  isDark ? 'text-slate-100' : 'text-slate-900'
-                }`}
-                title={isEn ? 'Filter by province' : 'فلتەر بەپێی پارێزگا'}
-              >
-                <option value="all" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                  {isEn ? 'All Provinces' : 'هەموو پارێزگاکان'}
-                </option>
-                <optgroup label={isEn ? 'Southern Kurdistan' : 'باشووری کوردستان'} className={isDark ? 'bg-[#0c101d] text-emerald-400 font-bold' : 'bg-slate-100 text-emerald-700 font-bold'}>
-                  {provincesWithCounts.kurdistanProvinces
-                    .filter((p) => p.part === 'south')
-                    .map((p) => (
-                      <option key={p.id} value={p.id} className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                        {isEn ? p.nameEn : p.name}
-                      </option>
-                    ))}
-                </optgroup>
-                <optgroup label={isEn ? 'Northern Kurdistan' : 'باکووری کوردستان'} className={isDark ? 'bg-[#0c101d] text-amber-400 font-bold' : 'bg-slate-100 text-amber-700 font-bold'}>
-                  {provincesWithCounts.kurdistanProvinces
-                    .filter((p) => p.part === 'north')
-                    .map((p) => (
-                      <option key={p.id} value={p.id} className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                        {isEn ? p.nameEn : p.name}
-                      </option>
-                    ))}
-                </optgroup>
-                <optgroup label={isEn ? 'Eastern Kurdistan' : 'ڕۆژهەڵاتی کوردستان'} className={isDark ? 'bg-[#0c101d] text-cyan-400 font-bold' : 'bg-slate-100 text-cyan-700 font-bold'}>
-                  {provincesWithCounts.kurdistanProvinces
-                    .filter((p) => p.part === 'east')
-                    .map((p) => (
-                      <option key={p.id} value={p.id} className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                        {isEn ? p.nameEn : p.name}
-                      </option>
-                    ))}
-                </optgroup>
-                <optgroup label={isEn ? 'Western Kurdistan' : 'ڕۆژئاوای کوردستان'} className={isDark ? 'bg-[#0c101d] text-purple-400 font-bold' : 'bg-slate-100 text-purple-700 font-bold'}>
-                  {provincesWithCounts.kurdistanProvinces
-                    .filter((p) => p.part === 'west')
-                    .map((p) => (
-                      <option key={p.id} value={p.id} className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                        {isEn ? p.nameEn : p.name}
-                      </option>
-                    ))}
-                </optgroup>
-                {provincesWithCounts.outsideProvinces.length > 0 && (
-                  <optgroup label={isEn ? 'Outside Kurdistan' : 'دەرەوەی کوردستان'} className={isDark ? 'bg-[#0c101d] text-rose-400 font-bold' : 'bg-slate-100 text-rose-700 font-bold'}>
-                    {provincesWithCounts.outsideProvinces.map((p) => (
-                      <option key={p.id} value={p.id} className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                        {isEn ? p.nameEn : p.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-              <button
-                type="button"
-                onClick={() => setIsProvinceModalOpen(true)}
-                className={`p-1 rounded-lg cursor-pointer transition-colors ${
-                  isDark ? 'hover:bg-white/10 text-amber-400' : 'hover:bg-slate-200 text-amber-700'
-                }`}
-                title={isEn ? 'Browse all provinces' : 'بینینی هەموو پارێزگاکان'}
-              >
-                <Compass className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Sort Dropdown */}
-            <div className={`flex items-center gap-1.5 rounded-xl px-2.5 h-9 border text-xs shrink-0 transition-colors ${
-              isDark ? 'bg-white/[0.04] hover:bg-white/[0.07] border-white/[0.09]' : 'bg-slate-50 hover:bg-white border-slate-300 shadow-xs'
-            }`}>
-              <ArrowUpDown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortOption)}
-                className={`bare-input bg-transparent text-xs font-bold focus:outline-none cursor-pointer pe-1 ${
-                  isDark ? 'text-slate-100' : 'text-slate-900'
-                }`}
-                title={isEn ? 'Sort entries' : 'ڕیزبەندی بابەتەکان'}
-              >
-                <option value="year_asc" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                  {isEn ? 'Oldest → Newest' : 'ساڵ (کۆن بۆ نوێ)'}
-                </option>
-                <option value="year_desc" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                  {isEn ? 'Newest → Oldest' : 'ساڵ (نوێ بۆ کۆن)'}
-                </option>
-                <option value="latest_added" className={isDark ? 'bg-[#0c101d] text-amber-300 font-bold' : 'bg-white text-amber-900 font-bold'}>
-                  {isEn ? 'Recently Added' : 'نوێترین تۆمارکراو'}
-                </option>
-                <option value="category" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                  {isEn ? 'By Category' : 'بەپێی پۆلێن'}
-                </option>
-                <option value="num" className={isDark ? 'bg-[#0c101d] text-slate-100' : 'bg-white text-slate-900'}>
-                  {isEn ? 'Default Order' : 'ڕیزبەندیی سەرەتا'}
-                </option>
-              </select>
-            </div>
-
-            {isFilterActive && (
-              <button
-                type="button"
-                onClick={() => {
-                  handleCategoryChange('all');
-                  handleProvinceChange('all');
-                  setSearchTerm('');
-                }}
-                className={`flex items-center gap-1 px-3 h-9 rounded-xl text-xs font-bold cursor-pointer border shrink-0 transition-all ${
-                  isDark
-                    ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-400/30'
-                    : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-300 shadow-xs'
-                }`}
-                title={isEn ? 'Clear all filters' : 'پاککردنەوەی فلتەر'}
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>{isEn ? 'Reset' : 'پاککردنەوە'}</span>
-              </button>
-            )}
           </div>
         </div>
       </header>
 
       {/* Main Scrollable Content Area */}
-      <main onScroll={handleScroll} className="flex-1 overflow-y-auto p-2 sm:p-5 lg:p-6 custom-scrollbar">
+      <main onScroll={handleScroll} className="flex-1 overflow-y-auto p-2 pb-24 sm:p-5 sm:pb-24 lg:p-6 lg:pb-24 custom-scrollbar">
         {activeAdminModal !== 'ai' && studioNotice && (
           <div
             className={`max-w-4xl mx-auto mb-3 p-2.5 px-3 rounded-xl text-xs font-medium flex items-center justify-between gap-2 border ${
@@ -966,7 +945,7 @@ const FactsListInner: React.FC<Props> = ({
                   onMouseEnter={() => {
                     if (onHoverFact) onHoverFact(fact);
                   }}
-                  onClick={() => onSelectFact(fact)}
+                  onClick={() => onOpenDetail(fact)}
                   className={`cv-row group relative rounded-[4px] p-2.5 sm:p-3 flex items-center justify-between gap-3 transition-[transform,background-color,border-color] duration-150 cursor-pointer border text-start ${
                     isSelected
                       ? (isDark
@@ -977,8 +956,8 @@ const FactsListInner: React.FC<Props> = ({
                           : 'bg-white hover:bg-amber-50/40 border-slate-200 hover:border-amber-400 shadow-xs')
                   }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <div className={`relative w-12 h-12 rounded-[3px] overflow-hidden shrink-0 border flex items-center justify-center shadow-xs ${
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-[4px] overflow-hidden shrink-0 border flex items-center justify-center shadow-xs ${
                       isDark ? 'border-white/10 bg-[#050814]' : 'border-slate-200 bg-slate-100'
                     }`}>
                       {displayImage ? (
@@ -997,7 +976,7 @@ const FactsListInner: React.FC<Props> = ({
                           className="w-full h-full flex items-center justify-center"
                           style={{ backgroundColor: `${catInfo.color}20` }}
                         >
-                          <CatIcon className="w-5 h-5" style={{ color: getAccessibleCategoryColor(catInfo.color, isDark) }} />
+                          <CatIcon className="w-7 h-7 sm:w-8 sm:h-8" style={{ color: getAccessibleCategoryColor(catInfo.color, isDark) }} />
                         </div>
                       )}
                     </div>
@@ -1032,12 +1011,10 @@ const FactsListInner: React.FC<Props> = ({
                         <span className={`font-mono tabular-nums font-bold shrink-0 ${isDark ? 'text-amber-300' : 'text-amber-800'}`}>
                           {fact.year || fact.century || (isEn ? 'Ancient Era' : 'سەردەمی دێرین')}
                         </span>
-                        {fact.desc && (
-                          <>
-                            <span className={isDark ? 'text-slate-600 font-mono' : 'text-slate-400 font-mono'}>·</span>
-                            <span className={`truncate text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>{fact.desc}</span>
-                          </>
-                        )}
+                        <span className={isDark ? 'text-slate-600 font-mono' : 'text-slate-400 font-mono'}>·</span>
+                        <span className={`truncate text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                          {getCleanLocationLabel(fact, language)}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -1136,19 +1113,6 @@ const FactsListInner: React.FC<Props> = ({
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
                     )}
-
-                    <button
-                      onClick={() => onOpenDetail(fact)}
-                      title={isEn ? 'Open full dossier' : 'بینینی تەواوی زانیاری و سەرچاوەکان'}
-                      className={`px-2.5 py-1.5 rounded-[4px] text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer active:scale-95 border ${
-                        isDark
-                          ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 hover:text-white border-amber-400/30'
-                          : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300 shadow-xs'
-                      }`}
-                    >
-                      <span>{isEn ? 'Details' : 'زانیاری'}</span>
-                      <BookOpen className="w-3 h-3 text-amber-500" />
-                    </button>
                   </div>
                 </div>
               );
@@ -1172,7 +1136,7 @@ const FactsListInner: React.FC<Props> = ({
                   onMouseEnter={() => {
                     if (onHoverFact) onHoverFact(fact);
                   }}
-                  onClick={() => onSelectFact(fact)}
+                  onClick={() => onOpenDetail(fact)}
                   className={`cv-card group relative rounded-[4px] p-3 sm:p-4 flex flex-col justify-between transition-[transform,background-color,border-color] duration-150 cursor-pointer text-start border ${
                     isSelected
                       ? (isDark
@@ -1184,8 +1148,8 @@ const FactsListInner: React.FC<Props> = ({
                   }`}
                 >
                   <div className="space-y-2.5">
-                    <div className="flex items-start gap-2.5">
-                      <div className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-[4px] overflow-hidden shrink-0 border flex items-center justify-center shadow-md group-hover:scale-105 transition-all ${
+                    <div className="flex items-start gap-3">
+                      <div className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-[5px] overflow-hidden shrink-0 border flex items-center justify-center shadow-md group-hover:scale-105 transition-all ${
                         isDark ? 'border-white/[0.12] bg-[#050814] group-hover:border-amber-400/60' : 'border-slate-200 bg-slate-100 group-hover:border-amber-500'
                       }`}>
                         {displayImage ? (
@@ -1204,7 +1168,7 @@ const FactsListInner: React.FC<Props> = ({
                             className="w-full h-full flex items-center justify-center"
                             style={{ backgroundColor: `${catInfo.color}18` }}
                           >
-                            <CatIcon className="w-5 h-5" style={{ color: getAccessibleCategoryColor(catInfo.color, isDark) }} />
+                            <CatIcon className="w-7 h-7 sm:w-8 sm:h-8" style={{ color: getAccessibleCategoryColor(catInfo.color, isDark) }} />
                           </div>
                         )}
                       </div>
@@ -1230,12 +1194,10 @@ const FactsListInner: React.FC<Props> = ({
                           </span>
                         </div>
 
-                        {fact.desc && (
-                          <div className={`flex items-center gap-1 text-[10px] truncate mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                            <MapPin className="w-3 h-3 text-amber-500 shrink-0" />
-                            <span className="truncate">{fact.desc}</span>
-                          </div>
-                        )}
+                        <div className={`flex items-center gap-1 text-[10px] truncate mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                          <MapPin className="w-3 h-3 text-amber-500 shrink-0" />
+                          <span className="truncate">{getCleanLocationLabel(fact, language)}</span>
+                        </div>
                       </div>
                     </div>
 
@@ -1264,7 +1226,7 @@ const FactsListInner: React.FC<Props> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                       {isAdmin && !isEn && !englishExistingIds.has(fact.id) && (
                         <button
                           type="button"
@@ -1353,22 +1315,6 @@ const FactsListInner: React.FC<Props> = ({
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
                       )}
-
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenDetail(fact);
-                        }}
-                        title={isEn ? 'Open full dossier' : 'بینینی تەواوی زانیاری و سەرچاوەکان'}
-                        className={`px-2.5 py-1 rounded-[4px] transition-all cursor-pointer flex items-center gap-1 text-[10px] font-bold border ${
-                          isDark
-                            ? 'bg-white/[0.06] hover:bg-white/[0.12] text-amber-300 hover:text-white border-white/[0.08]'
-                            : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300 shadow-xs'
-                        }`}
-                      >
-                        <span>{isEn ? 'Details' : 'زانیاری'}</span>
-                        <BookOpen className="w-3 h-3 text-amber-500" />
-                      </button>
                     </div>
                   </div>
                 </div>

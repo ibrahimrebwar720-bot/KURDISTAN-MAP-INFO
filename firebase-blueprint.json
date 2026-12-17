@@ -13,25 +13,39 @@
           "type": "number",
           "description": "Station number"
         },
+        "eraId": {
+          "type": "number",
+          "description": "Historical era identifier"
+        },
+        "eraName": {
+          "type": "string",
+          "description": "Historical era name",
+          "maxLength": 200
+        },
+        "eraPeriod": {
+          "type": "string",
+          "description": "Historical era date span",
+          "maxLength": 200
+        },
         "name": {
           "type": "string",
-          "description": "Name of the power or ruler",
+          "description": "Name of the power, person, or landmark",
           "maxLength": 300
         },
         "desc": {
           "type": "string",
           "description": "Geographical location or brief description",
-          "maxLength": 500
+          "maxLength": 2000
         },
         "fullText": {
           "type": "string",
           "description": "Full historical details and summary",
-          "maxLength": 5000
+          "maxLength": 50000
         },
         "additionalNotes": {
           "type": "string",
           "description": "Extra historical manuscripts and admin notes",
-          "maxLength": 10000
+          "maxLength": 25000
         },
         "lat": {
           "type": "number",
@@ -48,22 +62,46 @@
         "tag": {
           "type": "string",
           "description": "Category tag of the fact",
-          "enum": ["empire", "principality", "capital", "battle", "figure", "culture"]
+          "maxLength": 100
         },
         "category": {
           "type": "string",
           "description": "Normalized category identifier",
           "maxLength": 100
         },
+        "region": {
+          "type": "string",
+          "description": "Region or historical territory label",
+          "maxLength": 200
+        },
         "provinceId": {
           "type": "string",
           "description": "Associated Kurdistan province identifier",
           "maxLength": 100
         },
+        "districtId": {
+          "type": "string",
+          "description": "Associated Kurdistan district/sub-district identifier",
+          "maxLength": 100
+        },
+        "district": {
+          "type": "string",
+          "description": "Localized Kurdistan district/sub-district label",
+          "maxLength": 200
+        },
         "collectionId": {
           "type": "string",
           "description": "Associated collection ID",
           "maxLength": 100
+        },
+        "isPhotoOnly": {
+          "type": "boolean",
+          "description": "Whether the entry is a historical photograph pin"
+        },
+        "year": {
+          "type": "string",
+          "description": "Historical year or date range",
+          "maxLength": 120
         },
         "startYear": {
           "type": "number",
@@ -73,19 +111,71 @@
           "type": "number",
           "description": "Chronological end year (negative for BCE)"
         },
-        "year": {
-          "type": "string",
-          "description": "Historical year or date range",
-          "maxLength": 100
+        "birthYear": {
+          "type": "number",
+          "description": "Optional birth year for biographical entries"
+        },
+        "deathYear": {
+          "type": "number",
+          "description": "Optional death year for biographical entries"
+        },
+        "isBC": {
+          "type": "boolean",
+          "description": "Whether the entry date is BCE"
         },
         "century": {
           "type": "string",
           "description": "Historical century label",
-          "maxLength": 100
+          "maxLength": 120
         },
         "centuryNumber": {
           "type": "number",
           "description": "Numeric century code for chronological filtering"
+        },
+        "timeSpanType": {
+          "type": "string",
+          "description": "Chronological granularity mode",
+          "enum": ["single_year", "year_range", "single_century", "century_range"]
+        },
+        "startCentury": {
+          "type": "number",
+          "description": "Starting century ordinal"
+        },
+        "endCentury": {
+          "type": "number",
+          "description": "Ending century ordinal"
+        },
+        "startCenturyBC": {
+          "type": "boolean",
+          "description": "Whether startCentury is BCE"
+        },
+        "endCenturyBC": {
+          "type": "boolean",
+          "description": "Whether endCentury is BCE"
+        },
+        "territoryPolygon": {
+          "type": "array",
+          "description": "Serialized historical territory boundary coordinates",
+          "items": {
+            "type": "object"
+          }
+        },
+        "territoryColor": {
+          "type": "string",
+          "description": "Hex/CSS territory color",
+          "maxLength": 50
+        },
+        "overlayImageUrl": {
+          "type": "string",
+          "description": "Optional map overlay image URL",
+          "maxLength": 2000
+        },
+        "overlayBounds": {
+          "type": "array",
+          "description": "Serialized overlay bounds coordinates",
+          "items": {
+            "type": "object"
+          }
         },
         "imageUrl": {
           "type": "string",
@@ -95,11 +185,32 @@
         "imageCaption": {
           "type": "string",
           "description": "Caption for primary photo",
-          "maxLength": 500
+          "maxLength": 1000
+        },
+        "images": {
+          "type": "array",
+          "description": "Gallery photo objects with URL and optional caption",
+          "items": {
+            "type": "object"
+          }
         },
         "parentFactId": {
           "type": "number",
           "description": "Parent historical entity ID"
+        },
+        "relatedFactIds": {
+          "type": "array",
+          "description": "Linked related fact IDs",
+          "items": {
+            "type": "number"
+          }
+        },
+        "allyFactIds": {
+          "type": "array",
+          "description": "Linked allied/concurrent fact IDs",
+          "items": {
+            "type": "number"
+          }
         },
         "isCustom": {
           "type": "boolean",
@@ -110,7 +221,7 @@
           "description": "Timestamp of last update"
         }
       },
-      "required": ["id", "num", "name", "desc", "lat", "lng", "tag"]
+      "required": ["id", "name", "lat", "lng"]
     },
     "Collection": {
       "title": "Collection",
@@ -150,6 +261,10 @@
         "isCustom": {
           "type": "boolean",
           "description": "Whether this collection was created by admin"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last update epoch timestamp"
         }
       },
       "required": ["id", "name", "color"]
@@ -196,31 +311,323 @@
           "type": "string",
           "description": "Optional note or source citation",
           "maxLength": 500
+        },
+        "approvedAt": {
+          "type": "number",
+          "description": "Timestamp when the admin approved the suggestion"
         }
       },
       "required": ["id", "factId", "factName", "imageUrl", "status", "submittedAt"]
+    },
+    "TopicSubmission": {
+      "title": "TopicSubmission",
+      "description": "Community-contributed historical topic submitted via Send Topic (with category, chronology, location, content, media, and revocable pending ownership)",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier of the topic submission",
+          "maxLength": 100,
+          "pattern": "^top_[0-9]+_[a-zA-Z0-9]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Topic title (سەرە بابەت)",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "submissionType": {
+          "type": "string",
+          "description": "Whether the contribution was primarily submitted as a reference link or written text",
+          "enum": ["link", "text"]
+        },
+        "categoryId": {
+          "type": "string",
+          "description": "Unified category identifier",
+          "enum": ["principality", "civilization", "empire", "leader", "scholar", "official", "other_figure", "castle", "battle", "monument"]
+        },
+        "categoryName": {
+          "type": "string",
+          "description": "Localized category display label",
+          "maxLength": 150
+        },
+        "timeSpanType": {
+          "type": "string",
+          "description": "Chronological granularity mode",
+          "enum": ["single_year", "year_range", "single_century", "century_range"]
+        },
+        "yearLabel": {
+          "type": "string",
+          "description": "Formatted historical year or century label",
+          "maxLength": 120
+        },
+        "startYear": {
+          "type": "number",
+          "description": "Chronological start year (negative for BCE)"
+        },
+        "endYear": {
+          "type": "number",
+          "description": "Chronological end year (negative for BCE)"
+        },
+        "isBC": {
+          "type": "boolean",
+          "description": "Whether the date is BCE"
+        },
+        "startCentury": {
+          "type": "number",
+          "description": "Starting century ordinal"
+        },
+        "endCentury": {
+          "type": "number",
+          "description": "Ending century ordinal"
+        },
+        "startCenturyBC": {
+          "type": "boolean",
+          "description": "Whether startCentury is BCE"
+        },
+        "endCenturyBC": {
+          "type": "boolean",
+          "description": "Whether endCentury is BCE"
+        },
+        "provinceId": {
+          "type": "string",
+          "description": "Kurdistan province identifier",
+          "maxLength": 100
+        },
+        "region": {
+          "type": "string",
+          "description": "Province or region display label",
+          "maxLength": 200
+        },
+        "districtId": {
+          "type": "string",
+          "description": "Kurdistan district or sub-district identifier",
+          "maxLength": 100
+        },
+        "district": {
+          "type": "string",
+          "description": "Kurdistan district or sub-district display label",
+          "maxLength": 200
+        },
+        "locationDesc": {
+          "type": "string",
+          "description": "Specific city, village, or landmark description",
+          "maxLength": 300
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude coordinate"
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude coordinate"
+        },
+        "topicUrl": {
+          "type": "string",
+          "description": "External HTTP/HTTPS article or reference URL",
+          "maxLength": 2000,
+          "pattern": "^https?://.*"
+        },
+        "topicText": {
+          "type": "string",
+          "description": "Historical text or summary contributed by visitor",
+          "maxLength": 15000
+        },
+        "additionalNotes": {
+          "type": "string",
+          "description": "Optional extra notes or historical source references",
+          "maxLength": 5000
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional historical image web URL",
+          "maxLength": 2000,
+          "pattern": "^https?://.*"
+        },
+        "imageCaption": {
+          "type": "string",
+          "description": "Optional caption for submitted image",
+          "maxLength": 500
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Contributor name",
+          "maxLength": 150
+        },
+        "status": {
+          "type": "string",
+          "description": "Submission moderation status",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "submittedAt": {
+          "type": "number",
+          "description": "Submission epoch timestamp"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last edit epoch timestamp"
+        },
+        "reviewedAt": {
+          "type": "number",
+          "description": "Admin review epoch timestamp"
+        },
+        "editCount": {
+          "type": "number",
+          "description": "Monotonic contributor edit counter"
+        },
+        "ownerKey": {
+          "type": "string",
+          "description": "Rotating contributor capability token cleared upon admin approval or rejection",
+          "maxLength": 128
+        },
+        "prevOwnerKey": {
+          "type": "string",
+          "description": "Previous ownerKey verified on contributor update",
+          "maxLength": 128
+        }
+      },
+      "required": ["id", "title", "submissionType", "status", "submittedAt"]
+    },
+    "TopicSubmissionStatus": {
+      "title": "TopicSubmissionStatus",
+      "description": "Minimal non-PII moderation status mirror keyed by unguessable submission ID so contributors know when admin approves or rejects their submission",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Topic submission ID",
+          "maxLength": 100,
+          "pattern": "^top_[0-9]+_[a-zA-Z0-9]+$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Current moderation status",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last status update timestamp"
+        },
+        "reviewedAt": {
+          "type": "number",
+          "description": "Admin review timestamp"
+        }
+      },
+      "required": ["id", "status", "updatedAt"]
+    },
+    "Source": {
+      "title": "Source",
+      "description": "Historical bibliography source, book, manuscript, archive, or reference used in Kurdistan Info Map",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier of the source",
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "description": "Source title in Kurdish Sorani (or primary language)",
+          "maxLength": 300
+        },
+        "titleEn": {
+          "type": "string",
+          "description": "Optional English title",
+          "maxLength": 300
+        },
+        "author": {
+          "type": "string",
+          "description": "Author, historian, or institution name",
+          "maxLength": 200
+        },
+        "authorEn": {
+          "type": "string",
+          "description": "Optional English author or institution name",
+          "maxLength": 200
+        },
+        "publisherOrJournal": {
+          "type": "string",
+          "description": "Publisher, archive repository, or journal name",
+          "maxLength": 250
+        },
+        "publisherOrJournalEn": {
+          "type": "string",
+          "description": "Optional English publisher or repository name",
+          "maxLength": 250
+        },
+        "year": {
+          "type": "string",
+          "description": "Publication year or century",
+          "maxLength": 60
+        },
+        "type": {
+          "type": "string",
+          "description": "Type of reference material",
+          "enum": ["book", "archive", "article", "website", "manuscript"]
+        },
+        "url": {
+          "type": "string",
+          "description": "Optional external HTTP/HTTPS reference URL",
+          "maxLength": 1500
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional annotation or edition details",
+          "maxLength": 800
+        },
+        "noteEn": {
+          "type": "string",
+          "description": "Optional English annotation or edition details",
+          "maxLength": 800
+        },
+        "orderIndex": {
+          "type": "number",
+          "description": "Sort order index for displaying references"
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Creation epoch timestamp"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last update epoch timestamp"
+        }
+      },
+      "required": ["id", "title", "type", "orderIndex", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/facts/{factId}": {
       "schema": "Fact",
-      "description": "Kurdish Sorani historical facts and places accessible to all users and editable by admin"
+      "description": "Kurdish Sorani historical facts and places publicly readable and writable only by verified admin"
     },
     "/facts_en/{factId}": {
       "schema": "Fact",
-      "description": "Independent English historical facts and places accessible to all users and editable or AI-translated by admin"
+      "description": "Independent English historical facts and places publicly readable and writable only by verified admin"
     },
     "/collections/{collectionId}": {
       "schema": "Collection",
-      "description": "Kurdish menu collections available to all users and editable by admin"
+      "description": "Kurdish menu collections publicly readable and writable only by verified admin"
     },
     "/collections_en/{collectionId}": {
       "schema": "Collection",
-      "description": "Independent English menu collections available to all users and editable by admin"
+      "description": "Independent English menu collections publicly readable and writable only by verified admin"
     },
     "/photo_submissions/{submissionId}": {
       "schema": "PhotoSubmission",
-      "description": "Photo suggestions submitted by users for admin approval"
+      "description": "Community photo suggestions publicly submittable with pending status, readable and moderatable only by verified admin"
+    },
+    "/topic_submissions/{submissionId}": {
+      "schema": "TopicSubmission",
+      "description": "Community-contributed historical topics publicly submittable and owner-editable while pending, readable and moderatable only by verified admin"
+    },
+    "/topic_submission_statuses/{submissionId}": {
+      "schema": "TopicSubmissionStatus",
+      "description": "Non-PII moderation status mirror readable by exact ID only (no list) so contributors lose edit ownership immediately upon approval or rejection"
+    },
+    "/sources/{sourceId}": {
+      "schema": "Source",
+      "description": "Historical bibliography sources publicly readable and writable only by verified admin"
     }
   }
 }

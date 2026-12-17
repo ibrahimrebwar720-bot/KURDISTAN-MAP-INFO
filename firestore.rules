@@ -6,34 +6,487 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Kurdish Sorani Facts collection: Publicly readable & admin editable
+    // Verified Administrator Identity Helper
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'ibrahimrebwar88@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidDocId(docId) {
+      return docId is string && docId.size() >= 1 && docId.size() <= 128 && docId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidNumericFactId(factId) {
+      return factId is string && factId.size() >= 1 && factId.size() <= 32 && factId.matches('^[0-9]+$');
+    }
+
+    function isSafeHttpUrl(val, maxLen) {
+      return val is string && val.size() >= 8 && val.size() <= maxLen && val.matches('^https?://.*');
+    }
+
+    function isValidFact(data, factId) {
+      return isValidNumericFactId(factId)
+        && data.keys().hasAll(['id', 'name', 'lat', 'lng'])
+        && data.keys().hasOnly([
+          'id',
+          'num',
+          'eraId',
+          'eraName',
+          'eraPeriod',
+          'name',
+          'desc',
+          'fullText',
+          'additionalNotes',
+          'lat',
+          'lng',
+          'zoom',
+          'tag',
+          'category',
+          'region',
+          'provinceId',
+          'districtId',
+          'district',
+          'collectionId',
+          'isPhotoOnly',
+          'year',
+          'startYear',
+          'endYear',
+          'birthYear',
+          'deathYear',
+          'isBC',
+          'century',
+          'centuryNumber',
+          'timeSpanType',
+          'startCentury',
+          'endCentury',
+          'startCenturyBC',
+          'endCenturyBC',
+          'territoryPolygon',
+          'territoryColor',
+          'overlayImageUrl',
+          'overlayBounds',
+          'imageUrl',
+          'imageCaption',
+          'images',
+          'parentFactId',
+          'relatedFactIds',
+          'allyFactIds',
+          'isCustom',
+          'updatedAt'
+        ])
+        && data.id is int
+        && string(data.id) == factId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 300
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && (!('num' in data) || data.num is number)
+        && (!('eraId' in data) || data.eraId is number)
+        && (!('eraName' in data) || (data.eraName is string && data.eraName.size() <= 200))
+        && (!('eraPeriod' in data) || (data.eraPeriod is string && data.eraPeriod.size() <= 200))
+        && (!('desc' in data) || (data.desc is string && data.desc.size() <= 2000))
+        && (!('fullText' in data) || (data.fullText is string && data.fullText.size() <= 50000))
+        && (!('additionalNotes' in data) || (data.additionalNotes is string && data.additionalNotes.size() <= 25000))
+        && (!('zoom' in data) || data.zoom is number)
+        && (!('tag' in data) || (data.tag is string && data.tag.size() <= 100))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 100))
+        && (!('region' in data) || (data.region is string && data.region.size() <= 200))
+        && (!('provinceId' in data) || (data.provinceId is string && data.provinceId.size() <= 100))
+        && (!('districtId' in data) || (data.districtId is string && data.districtId.size() <= 100))
+        && (!('district' in data) || (data.district is string && data.district.size() <= 200))
+        && (!('collectionId' in data) || (data.collectionId is string && data.collectionId.size() <= 100))
+        && (!('isPhotoOnly' in data) || data.isPhotoOnly is bool)
+        && (!('year' in data) || (data.year is string && data.year.size() <= 120))
+        && (!('startYear' in data) || data.startYear is number)
+        && (!('endYear' in data) || data.endYear is number)
+        && (!('birthYear' in data) || data.birthYear is number)
+        && (!('deathYear' in data) || data.deathYear is number)
+        && (!('isBC' in data) || data.isBC is bool)
+        && (!('century' in data) || (data.century is string && data.century.size() <= 120))
+        && (!('centuryNumber' in data) || data.centuryNumber is number)
+        && (!('timeSpanType' in data) || data.timeSpanType in ['single_year', 'year_range', 'single_century', 'century_range'])
+        && (!('startCentury' in data) || data.startCentury is number)
+        && (!('endCentury' in data) || data.endCentury is number)
+        && (!('startCenturyBC' in data) || data.startCenturyBC is bool)
+        && (!('endCenturyBC' in data) || data.endCenturyBC is bool)
+        && (!('territoryPolygon' in data) || (data.territoryPolygon is list && data.territoryPolygon.size() <= 500))
+        && (!('territoryColor' in data) || (data.territoryColor is string && data.territoryColor.size() <= 50))
+        && (!('overlayImageUrl' in data) || (data.overlayImageUrl is string && data.overlayImageUrl.size() <= 2000 && (data.overlayImageUrl == '' || isSafeHttpUrl(data.overlayImageUrl, 2000))))
+        && (!('overlayBounds' in data) || (data.overlayBounds is list && data.overlayBounds.size() <= 10))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2000 && (data.imageUrl == '' || isSafeHttpUrl(data.imageUrl, 2000))))
+        && (!('imageCaption' in data) || (data.imageCaption is string && data.imageCaption.size() <= 1000))
+        && (!('images' in data) || (data.images is list && data.images.size() <= 50))
+        && (!('parentFactId' in data) || data.parentFactId is number)
+        && (!('relatedFactIds' in data) || (data.relatedFactIds is list && data.relatedFactIds.size() <= 200))
+        && (!('allyFactIds' in data) || (data.allyFactIds is list && data.allyFactIds.size() <= 200))
+        && (!('isCustom' in data) || data.isCustom is bool)
+        && (!('updatedAt' in data) || data.updatedAt is number);
+    }
+
+    function isValidCollection(data, collectionId) {
+      return isValidDocId(collectionId)
+        && data.keys().hasAll(['id', 'name', 'color'])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'nameEn',
+          'description',
+          'descriptionEn',
+          'color',
+          'isCustom',
+          'updatedAt'
+        ])
+        && data.id == collectionId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 200))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && (!('descriptionEn' in data) || (data.descriptionEn is string && data.descriptionEn.size() <= 1000))
+        && data.color is string && data.color.size() >= 1 && data.color.size() <= 50
+        && (!('isCustom' in data) || data.isCustom is bool)
+        && (!('updatedAt' in data) || data.updatedAt is number);
+    }
+
+    function isValidPhotoSubmissionCreate(data, submissionId) {
+      return submissionId is string
+        && submissionId.size() >= 10
+        && submissionId.size() <= 100
+        && submissionId.matches('^sub_[0-9]+_[a-zA-Z0-9]+$')
+        && data.keys().hasAll(['id', 'factId', 'factName', 'imageUrl', 'status', 'submittedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'factId',
+          'factName',
+          'imageUrl',
+          'status',
+          'submittedAt',
+          'senderName',
+          'note'
+        ])
+        && data.id == submissionId
+        && data.factId is number
+        && data.factName is string && data.factName.size() >= 1 && data.factName.size() <= 300
+        && isSafeHttpUrl(data.imageUrl, 2000)
+        && data.status == 'pending'
+        && data.submittedAt is number
+        && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 150))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500));
+    }
+
+    function isValidPhotoSubmissionAdminUpdate(data, existing, submissionId) {
+      return isValidDocId(submissionId)
+        && data.keys().hasAll(['id', 'factId', 'factName', 'imageUrl', 'status', 'submittedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'factId',
+          'factName',
+          'imageUrl',
+          'status',
+          'submittedAt',
+          'senderName',
+          'note',
+          'approvedAt'
+        ])
+        && data.id == existing.id
+        && data.factId == existing.factId
+        && data.submittedAt == existing.submittedAt
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.factName is string && data.factName.size() >= 1 && data.factName.size() <= 300
+        && isSafeHttpUrl(data.imageUrl, 2000)
+        && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 150))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('approvedAt' in data) || data.approvedAt is number);
+    }
+
+    function isValidTopicSubmissionId(submissionId) {
+      return submissionId is string
+        && submissionId.size() >= 10
+        && submissionId.size() <= 100
+        && submissionId.matches('^top_[0-9]+_[a-zA-Z0-9]+$');
+    }
+
+    function isValidOwnerKey(key) {
+      return key is string
+        && key.size() >= 24
+        && key.size() <= 128
+        && key.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasAllowedTopicSubmissionKeys(data) {
+      return data.keys().hasOnly([
+        'id',
+        'title',
+        'submissionType',
+        'categoryId',
+        'categoryName',
+        'timeSpanType',
+        'yearLabel',
+        'startYear',
+        'endYear',
+        'isBC',
+        'startCentury',
+        'endCentury',
+        'startCenturyBC',
+        'endCenturyBC',
+        'provinceId',
+        'region',
+        'districtId',
+        'district',
+        'locationDesc',
+        'lat',
+        'lng',
+        'topicUrl',
+        'topicText',
+        'additionalNotes',
+        'imageUrl',
+        'imageCaption',
+        'senderName',
+        'status',
+        'submittedAt',
+        'updatedAt',
+        'reviewedAt',
+        'editCount',
+        'ownerKey',
+        'prevOwnerKey'
+      ]);
+    }
+
+    function hasValidTopicSubmissionContentFields(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.submissionType in ['link', 'text']
+        && (
+          (data.submissionType == 'link' && ('topicUrl' in data) && isSafeHttpUrl(data.topicUrl, 2000)) ||
+          (data.submissionType == 'text' && ('topicText' in data) && data.topicText is string && data.topicText.size() >= 1 && data.topicText.size() <= 15000)
+        )
+        && (!('topicUrl' in data) || isSafeHttpUrl(data.topicUrl, 2000))
+        && (!('topicText' in data) || (data.topicText is string && data.topicText.size() <= 15000))
+        && (!('categoryId' in data) || data.categoryId in ['principality', 'civilization', 'empire', 'leader', 'scholar', 'official', 'other_figure', 'castle', 'battle', 'monument'])
+        && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 150))
+        && (!('timeSpanType' in data) || data.timeSpanType in ['single_year', 'year_range', 'single_century', 'century_range'])
+        && (!('yearLabel' in data) || (data.yearLabel is string && data.yearLabel.size() <= 120))
+        && (!('startYear' in data) || data.startYear is number)
+        && (!('endYear' in data) || data.endYear is number)
+        && (!('isBC' in data) || data.isBC is bool)
+        && (!('startCentury' in data) || data.startCentury is number)
+        && (!('endCentury' in data) || data.endCentury is number)
+        && (!('startCenturyBC' in data) || data.startCenturyBC is bool)
+        && (!('endCenturyBC' in data) || data.endCenturyBC is bool)
+        && (!('provinceId' in data) || (data.provinceId is string && data.provinceId.size() <= 100))
+        && (!('region' in data) || (data.region is string && data.region.size() <= 200))
+        && (!('districtId' in data) || (data.districtId is string && data.districtId.size() <= 100))
+        && (!('district' in data) || (data.district is string && data.district.size() <= 200))
+        && (!('locationDesc' in data) || (data.locationDesc is string && data.locationDesc.size() <= 300))
+        && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
+        && (!('additionalNotes' in data) || (data.additionalNotes is string && data.additionalNotes.size() <= 5000))
+        && (!('imageUrl' in data) || isSafeHttpUrl(data.imageUrl, 2000))
+        && (!('imageCaption' in data) || (data.imageCaption is string && data.imageCaption.size() <= 500))
+        && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 150));
+    }
+
+    function isValidTopicSubmissionCreate(data, submissionId) {
+      return isValidTopicSubmissionId(submissionId)
+        && data.keys().hasAll(['id', 'title', 'submissionType', 'status', 'submittedAt', 'editCount', 'ownerKey'])
+        && hasAllowedTopicSubmissionKeys(data)
+        && data.id == submissionId
+        && hasValidTopicSubmissionContentFields(data)
+        && data.status == 'pending'
+        && data.submittedAt is number && data.submittedAt > 0
+        && (!('updatedAt' in data) || (data.updatedAt is number && data.updatedAt > 0))
+        && !('reviewedAt' in data)
+        && data.editCount == 0
+        && isValidOwnerKey(data.ownerKey)
+        && (!('prevOwnerKey' in data) || data.prevOwnerKey == '');
+    }
+
+    function isValidTopicSubmissionOwnerUpdate(data, existing, submissionId) {
+      return isValidTopicSubmissionId(submissionId)
+        && existing.status == 'pending'
+        && ('ownerKey' in existing) && isValidOwnerKey(existing.ownerKey)
+        && ('editCount' in existing) && existing.editCount is int && existing.editCount >= 0 && existing.editCount < 200
+        && data.keys().hasAll(['id', 'title', 'submissionType', 'status', 'submittedAt', 'updatedAt', 'editCount', 'ownerKey', 'prevOwnerKey'])
+        && hasAllowedTopicSubmissionKeys(data)
+        && data.id == existing.id
+        && data.submittedAt == existing.submittedAt
+        && data.status == 'pending'
+        && !('reviewedAt' in data)
+        && data.updatedAt is number && data.updatedAt > 0
+        && data.editCount is int && data.editCount == existing.editCount + 1
+        && data.prevOwnerKey == existing.ownerKey
+        && isValidOwnerKey(data.ownerKey) && data.ownerKey != existing.ownerKey
+        && hasValidTopicSubmissionContentFields(data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title',
+          'submissionType',
+          'categoryId',
+          'categoryName',
+          'timeSpanType',
+          'yearLabel',
+          'startYear',
+          'endYear',
+          'isBC',
+          'startCentury',
+          'endCentury',
+          'startCenturyBC',
+          'endCenturyBC',
+          'provinceId',
+          'region',
+          'districtId',
+          'district',
+          'locationDesc',
+          'lat',
+          'lng',
+          'topicUrl',
+          'topicText',
+          'additionalNotes',
+          'imageUrl',
+          'imageCaption',
+          'senderName',
+          'updatedAt',
+          'editCount',
+          'ownerKey',
+          'prevOwnerKey'
+        ]);
+    }
+
+    function isValidTopicSubmissionAdminUpdate(data, existing, submissionId) {
+      return isValidDocId(submissionId)
+        && data.keys().hasAll(['id', 'title', 'submissionType', 'status', 'submittedAt'])
+        && hasAllowedTopicSubmissionKeys(data)
+        && data.id == existing.id
+        && data.submittedAt == existing.submittedAt
+        && data.status in ['pending', 'approved', 'rejected']
+        && hasValidTopicSubmissionContentFields(data)
+        && (!('updatedAt' in data) || data.updatedAt is number)
+        && (!('reviewedAt' in data) || data.reviewedAt is number)
+        && (!('editCount' in data) || (data.editCount is int && data.editCount >= 0))
+        && (!('ownerKey' in data) || (data.ownerKey is string && data.ownerKey.size() <= 128))
+        && (!('prevOwnerKey' in data) || (data.prevOwnerKey is string && data.prevOwnerKey.size() <= 128));
+    }
+
+    function isValidTopicSubmissionStatus(data, submissionId) {
+      return isValidTopicSubmissionId(submissionId)
+        && data.keys().hasAll(['id', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'status', 'updatedAt', 'reviewedAt'])
+        && data.id == submissionId
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.updatedAt is number && data.updatedAt > 0
+        && (!('reviewedAt' in data) || data.reviewedAt is number);
+    }
+
+    // Historical Sources & Bibliography Validation
+    function isValidSourceId(sourceId) {
+      return isValidDocId(sourceId) && sourceId.size() <= 100;
+    }
+
+    function isValidSource(data, sourceId) {
+      return isValidSourceId(sourceId)
+        && data.keys().hasAll(['id', 'title', 'type', 'orderIndex', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'titleEn',
+          'author',
+          'authorEn',
+          'publisherOrJournal',
+          'publisherOrJournalEn',
+          'year',
+          'type',
+          'url',
+          'note',
+          'noteEn',
+          'orderIndex',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == sourceId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 300))
+        && (!('author' in data) || (data.author is string && data.author.size() <= 200))
+        && (!('authorEn' in data) || (data.authorEn is string && data.authorEn.size() <= 200))
+        && (!('publisherOrJournal' in data) || (data.publisherOrJournal is string && data.publisherOrJournal.size() <= 250))
+        && (!('publisherOrJournalEn' in data) || (data.publisherOrJournalEn is string && data.publisherOrJournalEn.size() <= 250))
+        && (!('year' in data) || (data.year is string && data.year.size() <= 60))
+        && data.type in ['book', 'archive', 'article', 'website', 'manuscript']
+        && (!('url' in data) || isSafeHttpUrl(data.url, 1500))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 800))
+        && (!('noteEn' in data) || (data.noteEn is string && data.noteEn.size() <= 800))
+        && data.orderIndex is number
+        && data.createdAt is number
+        && data.updatedAt is number;
+    }
+
+    // Kurdish Sorani Facts collection: Publicly readable, verified admin writes only
     match /facts/{factId} {
       allow read: if true;
-      allow write: if true;
+      allow create, update: if isAdmin() && isValidFact(request.resource.data, factId);
+      allow delete: if isAdmin() && isValidNumericFactId(factId);
     }
 
-    // Independent English Facts collection: Publicly readable & admin editable
+    // Independent English Facts collection: Publicly readable, verified admin writes only
     match /facts_en/{factId} {
       allow read: if true;
-      allow write: if true;
+      allow create, update: if isAdmin() && isValidFact(request.resource.data, factId);
+      allow delete: if isAdmin() && isValidNumericFactId(factId);
     }
 
-    // Kurdish Collections
+    // Kurdish Collections: Publicly readable, verified admin writes only
     match /collections/{collectionId} {
       allow read: if true;
-      allow write: if true;
+      allow create, update: if isAdmin() && isValidCollection(request.resource.data, collectionId);
+      allow delete: if isAdmin() && isValidDocId(collectionId);
     }
 
-    // Independent English Collections
+    // Independent English Collections: Publicly readable, verified admin writes only
     match /collections_en/{collectionId} {
       allow read: if true;
-      allow write: if true;
+      allow create, update: if isAdmin() && isValidCollection(request.resource.data, collectionId);
+      allow delete: if isAdmin() && isValidDocId(collectionId);
     }
 
-    // Photo Submissions: Publicly creatable and readable for community photo suggestions & admin moderation
+    // Photo Submissions: Public contributors may create pending suggestions; only verified admin may read, moderate, or delete
     match /photo_submissions/{submissionId} {
+      allow read: if isAdmin();
+      allow create: if isValidPhotoSubmissionCreate(request.resource.data, submissionId);
+      allow update: if isAdmin() && isValidPhotoSubmissionAdminUpdate(request.resource.data, resource.data, submissionId);
+      allow delete: if isAdmin() && isValidDocId(submissionId);
+    }
+
+    // Community Topic Submissions (ناردنی بابەت):
+    // - Anyone can submit a pending topic with an unguessable ownerKey.
+    // - While status == 'pending', only the holder of ownerKey may edit it (rotating ownerKey per edit).
+    // - Once approved or rejected by Admin, contributor ownership is revoked (status != 'pending' and ownerKey cleared).
+    // - Only verified admin may read, list, moderate, or delete.
+    match /topic_submissions/{submissionId} {
+      allow read: if isAdmin();
+      allow create: if isValidTopicSubmissionCreate(request.resource.data, submissionId);
+      allow update: if (isAdmin() && isValidTopicSubmissionAdminUpdate(request.resource.data, resource.data, submissionId))
+        || isValidTopicSubmissionOwnerUpdate(request.resource.data, resource.data, submissionId);
+      allow delete: if isAdmin() && isValidDocId(submissionId);
+    }
+
+    // Minimal Non-PII Status Mirror for Contributors (No list queries allowed; get by exact unguessable ID only)
+    match /topic_submission_statuses/{submissionId} {
+      allow get: if isAdmin() || isValidTopicSubmissionId(submissionId);
+      allow list: if isAdmin();
+      allow create: if (isAdmin() && isValidTopicSubmissionStatus(request.resource.data, submissionId))
+        || (isValidTopicSubmissionStatus(request.resource.data, submissionId)
+            && request.resource.data.status == 'pending'
+            && !('reviewedAt' in request.resource.data)
+            && existsAfter(/databases/$(database)/documents/topic_submissions/$(submissionId)));
+      allow update: if isAdmin() && isValidTopicSubmissionStatus(request.resource.data, submissionId);
+      allow delete: if isAdmin() && isValidTopicSubmissionId(submissionId);
+    }
+
+    // Historical Bibliography & Sources: Publicly readable, verified admin writes only
+    match /sources/{sourceId} {
       allow read: if true;
-      allow write: if true;
+      allow create, update: if isAdmin() && isValidSource(request.resource.data, sourceId);
+      allow delete: if isAdmin() && isValidSourceId(sourceId);
     }
   }
 }

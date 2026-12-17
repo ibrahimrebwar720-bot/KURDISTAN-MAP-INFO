@@ -25,8 +25,6 @@ export interface CategoryItem {
 // Backward-compatible alias for existing code referencing CollectionItem
 export type CollectionItem = CategoryItem;
 
-export const ADMIN_SECRET_CODE = '200076';
-
 /**
  * ١٠ پۆلێنی یەکگرتووی سەرەکی:
  * - میرنشینەکان
@@ -151,7 +149,68 @@ const LIGHT_MODE_CATEGORY_COLOR_MAP: Record<string, string> = {
   '#ef4444': '#b91c1c',
   '#14b8a6': '#0f766e',
   '#f97316': '#c2410c',
+  '#c2cad6': '#64748b',
 };
+
+/** Silver pin color used on the map for photo-only entries */
+export const PHOTO_ONLY_MARKER_COLOR = '#c2cad6';
+
+export function isPhotoOnlyFact(
+  fact:
+    | {
+        isPhotoOnly?: boolean;
+        isCustom?: boolean;
+        category?: string;
+        tag?: string;
+        collectionId?: string;
+        name?: string;
+        fullText?: string;
+        imageUrl?: string;
+        imageCaption?: string;
+        timeSpanType?: string;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!fact) return false;
+  if (fact.isPhotoOnly === true) return true;
+
+  const tagLower = (fact.tag || '').toLowerCase().trim();
+  const catLower = (fact.category || '').toLowerCase().trim();
+  const colLower = (fact.collectionId || '').toLowerCase().trim();
+
+  const photoTags = new Set([
+    'photo',
+    'photo_only',
+    'historical photo',
+    'وێنەی مێژوویی',
+    'تەنها وێنە',
+    'تەنیا وێنە',
+  ]);
+  if (photoTags.has(tagLower) || photoTags.has(catLower) || photoTags.has(colLower)) {
+    return true;
+  }
+
+  // Backward compatibility for older custom photo-only entries whose tag was normalized to 'monument'
+  if (fact.isCustom) {
+    const trimmedName = (fact.name || '').trim();
+    if (trimmedName === 'وێنەی مێژوویی' || trimmedName === 'Historical Photograph') {
+      return true;
+    }
+    const caption = (fact.imageCaption || '').trim();
+    const fullText = (fact.fullText || '').trim();
+    if (
+      fact.timeSpanType === 'single_year' &&
+      Boolean(fact.imageUrl) &&
+      Boolean(caption) &&
+      fullText === caption
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /**
  * Returns high-contrast category color for foreground text & borders in Light Mode,
@@ -326,3 +385,76 @@ export interface PhotoSubmission {
   note?: string;
   approvedAt?: number;
 }
+
+export type TopicSubmissionType = 'link' | 'text';
+
+export type TopicSubmissionTimeSpanType =
+  | 'single_year'
+  | 'year_range'
+  | 'single_century'
+  | 'century_range';
+
+export interface TopicSubmission {
+  id: string;
+  title: string;
+  submissionType: TopicSubmissionType;
+  categoryId?: CategoryId;
+  categoryName?: string;
+  timeSpanType?: TopicSubmissionTimeSpanType;
+  yearLabel?: string;
+  startYear?: number;
+  endYear?: number;
+  isBC?: boolean;
+  startCentury?: number;
+  endCentury?: number;
+  startCenturyBC?: boolean;
+  endCenturyBC?: boolean;
+  provinceId?: string;
+  region?: string;
+  districtId?: string;
+  district?: string;
+  locationDesc?: string;
+  lat?: number;
+  lng?: number;
+  topicUrl?: string;
+  topicText?: string;
+  additionalNotes?: string;
+  imageUrl?: string;
+  imageCaption?: string;
+  senderName?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  submittedAt: number;
+  updatedAt?: number;
+  reviewedAt?: number;
+  editCount?: number;
+  ownerKey?: string;
+  prevOwnerKey?: string;
+}
+
+export interface TopicSubmissionStatusRecord {
+  id: string;
+  status: 'pending' | 'approved' | 'rejected';
+  updatedAt: number;
+  reviewedAt?: number;
+}
+
+export type SourceType = 'book' | 'archive' | 'article' | 'website' | 'manuscript';
+
+export interface HistoricalSource {
+  id: string;
+  title: string;
+  titleEn?: string;
+  author?: string;
+  authorEn?: string;
+  publisherOrJournal?: string;
+  publisherOrJournalEn?: string;
+  year?: string;
+  type: SourceType;
+  url?: string;
+  note?: string;
+  noteEn?: string;
+  orderIndex: number;
+  createdAt: number;
+  updatedAt: number;
+}
+

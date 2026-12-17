@@ -5,8 +5,8 @@ import {
   ChevronUp,
   ChevronDown,
   Calendar,
+  CalendarClock,
   Layers,
-  Hash,
   X,
 } from 'lucide-react';
 import { FactItem } from '../data/kurdishHistoryData';
@@ -48,7 +48,9 @@ const TimelineSliderInner: React.FC<Props> = ({
   const [directInputEra, setDirectInputEra] = useState<'AD' | 'BC'>('AD');
   const [showDirectInput, setShowDirectInput] = useState(false);
   const [scrubYear, setScrubYear] = useState<number | null>(null);
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
 
   const selectedYearRef = useRef(selectedYear);
   selectedYearRef.current = selectedYear;
@@ -501,7 +503,8 @@ const TimelineSliderInner: React.FC<Props> = ({
                   isDark ? 'text-amber-300/90' : 'text-amber-800'
                 }`}
               >
-                {formatDigits(filteredCount, language)} {isEn ? 'sites' : 'شوێن'}
+                {formatDigits(filteredCount, language)}
+                <span className="hidden sm:inline"> {isEn ? 'sites' : 'شوێن'}</span>
               </span>
             </div>
           </button>
@@ -544,7 +547,7 @@ const TimelineSliderInner: React.FC<Props> = ({
               )}
             </button>
 
-            {/* Numeric Year Selection Toggle */}
+            {/* Numeric Year Selection Toggle (Icon-Only) */}
             <button
               type="button"
               onClick={() => {
@@ -556,7 +559,8 @@ const TimelineSliderInner: React.FC<Props> = ({
                 setShowDirectInput((prev) => !prev);
               }}
               title={isEn ? 'Select year by number' : 'دیاریکردنی ساڵ بە ژمارە'}
-              className={`h-7 px-2 rounded-lg flex items-center gap-1 text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer active:scale-95 border ${
+              aria-label={isEn ? 'Select year by number' : 'دیاریکردنی ساڵ بە ژمارە'}
+              className={`h-7 w-7 rounded-lg flex items-center justify-center transition-all cursor-pointer active:scale-95 border shrink-0 ${
                 showDirectInput
                   ? 'liquid-glass-btn-active font-bold'
                   : isDark
@@ -564,8 +568,7 @@ const TimelineSliderInner: React.FC<Props> = ({
                   : 'bg-white hover:bg-slate-100 text-slate-800 hover:text-amber-800 border-slate-300 shadow-xs'
               }`}
             >
-              <Hash className="w-3 h-3 shrink-0" />
-              <span>{isEn ? 'Year' : 'ساڵ'}</span>
+              <CalendarClock className="w-3.5 h-3.5 shrink-0" />
             </button>
 
             {/* Toggle All Years Button */}
@@ -581,7 +584,7 @@ const TimelineSliderInner: React.FC<Props> = ({
                   ? 'Show all historical years'
                   : 'پیشاندانی هەموو ساڵەکان'
               }
-              className={`flex items-center gap-1 px-2 h-7 rounded-lg text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer border active:scale-95 ${
+              className={`flex items-center justify-center gap-1 w-7 sm:w-auto sm:px-2 h-7 rounded-lg text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer border active:scale-95 ${
                 selectedYear === 'all'
                   ? 'liquid-glass-btn-active font-extrabold'
                   : isDark
@@ -590,7 +593,7 @@ const TimelineSliderInner: React.FC<Props> = ({
               }`}
             >
               <Layers className="w-3 h-3 shrink-0" />
-              <span>{isEn ? 'All' : 'هەمووی'}</span>
+              <span className="hidden sm:inline">{isEn ? 'All' : 'هەمووی'}</span>
             </button>
 
             {/* Collapse / Expand Timeline Ruler */}

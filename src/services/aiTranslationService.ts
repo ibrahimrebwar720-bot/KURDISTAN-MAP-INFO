@@ -8,6 +8,7 @@ import {
   formatKurdishCenturyRange,
 } from '../utils/yearUtils';
 import { getFactFromCloud, saveFactToCloud } from './firestoreHistoryService';
+import { resolveAdminBearerToken } from './telegramBroadcastService';
 
 export type TranslatableFactField =
   | 'name'
@@ -111,6 +112,14 @@ export function formatTranslationError(err: unknown, language: AppLanguage): str
       ? 'Daily Free Tier AI translation limit reached. To translate more items now, select a billing-enabled Gemini API key in Settings > Secrets, or try again tomorrow.'
       : 'سنووری ڕۆژانەی وەرگێڕانی AI لە پلانی خۆڕایی (Free Tier) پڕبووەتەوە. بۆ بەردەوامبوون، کلیلی Gemini API ی خاوەن Billing لە Settings > Secrets هەڵبژێرە یان سبەینێ هەوڵ بدەرەوە.';
   }
+  if (
+    err instanceof TranslationApiError &&
+    (err.statusCode === 401 || err.statusCode === 403 || err.code === 'UNAUTHORIZED')
+  ) {
+    return isEn
+      ? 'Administrator Google authentication is required to run AI translations.'
+      : 'پێویستە وەک ئەدمین بە هەژماری گووگڵ چووبیتە ژوورەوە بۆ بەکارهێنانی وەرگێڕانی AI.';
+  }
   if (err instanceof TranslationApiError && err.code === 'AUTH_ERROR') {
     return isEn
       ? 'The Gemini API key is missing or invalid. Please check your Gemini API key in Settings > Secrets.'
@@ -118,16 +127,16 @@ export function formatTranslationError(err: unknown, language: AppLanguage): str
   }
   if (err instanceof TranslationApiError && err.code === 'MISSING_HOST_API_KEY') {
     return isEn
-      ? 'GEMINI_API_KEY is not configured on this external host. Add GEMINI_API_KEY in your Cloudflare Workers/Pages Environment Variables & Secrets to enable translation.'
-      : 'کلیلی GEMINI_API_KEY لەسەر ئەم هۆستە دەرەکییە دانەنراوە. بۆ کارکردنی وەرگێڕان، لە ڕێکخستنەکانی هۆستەکەت (Cloudflare Environment Variables / Secrets) گۆڕاوی GEMINI_API_KEY زیاد بکە.';
+      ? 'GEMINI_API_KEY is not configured on this server. Add GEMINI_API_KEY in Settings > Secrets to enable translation.'
+      : 'کلیلی GEMINI_API_KEY لەسەر ئەم سێرڤەرە دانەنراوە. بۆ کارکردنی وەرگێڕان، لە Settings > Secrets گۆڕاوی GEMINI_API_KEY زیاد بکە.';
   }
   if (
     err instanceof TranslationApiError &&
     (err.statusCode === 404 || err.statusCode === 405 || err.code === 'HOST_API_UNAVAILABLE')
   ) {
     return isEn
-      ? 'The translation server endpoint is not active on this static host. Deploy using Cloudflare Workers/Pages Functions or the Node server with GEMINI_API_KEY configured.'
-      : 'خزمەتگوزاریی وەرگێڕان لەسەر ئەم هۆستە چالاک نییە (تەنها فایلی ستاتیکە یان ڕاژەی /api چالاک نەکراوە). تکایە بە Cloudflare Workers/Pages Functions یان سێرڤەری تەواو لەگەڵ GEMINI_API_KEY بڵاوی بکەرەوە.';
+      ? 'The translation server endpoint is not active on this host. Ensure the full Node server is running with GEMINI_API_KEY configured.'
+      : 'خزمەتگوزاریی وەرگێڕان لەسەر ئەم سێرڤەرە چالاک نییە. دڵنیابە لە کارکردنی سێرڤەر و دانانی GEMINI_API_KEY لە Settings > Secrets.';
   }
   const rawMsg = err instanceof Error ? err.message : String(err || '');
   const lower = rawMsg.toLowerCase();
@@ -219,6 +228,8 @@ export async function translateFactToLanguageDetailed(
         lng: sourceFact.lng,
         zoom: sourceFact.zoom,
         provinceId: sourceFact.provinceId,
+        districtId: sourceFact.districtId,
+        district: sourceFact.district,
         tag: sourceFact.tag,
         category: sourceFact.category,
         collectionId: sourceFact.collectionId,
@@ -261,10 +272,20 @@ export async function translateFactToLanguageDetailed(
     }
   }
 
+  const adminToken = await resolveAdminBearerToken();
+  if (!adminToken) {
+    throw new TranslationApiError(
+      'Administrator authentication required for AI translation.',
+      401,
+      'UNAUTHORIZED'
+    );
+  }
+
   const response = await fetch('/api/translate-fact', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
     },
     body: JSON.stringify({
       fact: sourceFact,
@@ -413,6 +434,8 @@ export async function translateFactToLanguageDetailed(
       lng: sourceFact.lng,
       zoom: sourceFact.zoom,
       provinceId: sourceFact.provinceId || existingTarget.provinceId || matchedProv?.id,
+      districtId: sourceFact.districtId || existingTarget.districtId,
+      district: sourceFact.district || existingTarget.district,
       tag: sourceFact.tag,
       category: sourceFact.category,
       collectionId: sourceFact.collectionId,
@@ -511,6 +534,8 @@ export async function translateFactToLanguageDetailed(
     lng: sourceFact.lng,
     zoom: sourceFact.zoom,
     provinceId: sourceFact.provinceId || matchedProv?.id,
+    districtId: sourceFact.districtId,
+    district: sourceFact.district,
     tag: sourceFact.tag,
     category: sourceFact.category,
     collectionId: sourceFact.collectionId,
@@ -817,7 +842,7 @@ export function hasFactStructureChanged(
 ): boolean {
   if (!prev) return true;
   if (prev.lat !== next.lat || prev.lng !== next.lng || prev.zoom !== next.zoom) return true;
-  if (prev.provinceId !== next.provinceId) return true;
+  if (prev.provinceId !== next.provinceId || prev.districtId !== next.districtId) return true;
   if (prev.tag !== next.tag || prev.category !== next.category || prev.collectionId !== next.collectionId) return true;
   if (
     prev.startYear !== next.startYear ||
@@ -946,6 +971,8 @@ export async function syncFactNonTextFieldsToLanguage(
     lng: sourceFact.lng,
     zoom: sourceFact.zoom,
     provinceId: sourceFact.provinceId,
+    districtId: sourceFact.districtId,
+    district: sourceFact.district,
     tag: sourceFact.tag,
     category: sourceFact.category,
     collectionId: sourceFact.collectionId,
@@ -1000,9 +1027,13 @@ export async function translateCollectionToLanguage(
     const sourceDesc =
       targetLanguage === 'ckb' ? col.descriptionEn || col.description || '' : col.description || '';
 
+    const adminToken = await resolveAdminBearerToken();
     const response = await fetch('/api/translate-collection', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(adminToken ? { Authorization: `Bearer ${adminToken}` } : {}),
+      },
       body: JSON.stringify({
         name: sourceName,
         description: sourceDesc,

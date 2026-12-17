@@ -15,6 +15,7 @@ import { FactItem } from '../data/kurdishHistoryData';
 import { submitPhotoSuggestion } from '../services/firestoreHistoryService';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { resolveImageUrl, getOptimizedImageUrl } from '../utils/imageUtils';
 
 interface SubmitPhotoModalProps {
   fact: FactItem;
@@ -129,11 +130,13 @@ export const SubmitPhotoModal: React.FC<SubmitPhotoModalProps> = ({
     setIsSubmitting(true);
     setError(null);
 
+    const resolvedCleanUrl = resolveImageUrl(cleanUrl) || cleanUrl;
+
     try {
       await submitPhotoSuggestion({
         factId: fact.id,
         factName: fact.name,
-        imageUrl: cleanUrl,
+        imageUrl: resolvedCleanUrl,
         senderName: senderName.trim() || undefined,
         note: note.trim() || undefined,
       });
@@ -390,7 +393,7 @@ export const SubmitPhotoModal: React.FC<SubmitPhotoModalProps> = ({
 
                 <div className="preserve-contrast relative w-full h-36 rounded-[4px] overflow-hidden bg-black/90 flex items-center justify-center border border-white/10">
                   <img
-                    src={url.trim()}
+                    src={getOptimizedImageUrl(url.trim(), 'full')}
                     alt={isEn ? 'Photo preview' : 'پێشبینینی وێنە'}
                     onLoad={() => {
                       setPreviewLoaded(true);

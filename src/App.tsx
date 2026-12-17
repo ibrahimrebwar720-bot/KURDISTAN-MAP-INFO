@@ -1,13 +1,24 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { FactItem } from './data/kurdishHistoryData';
-import { CollectionItem, PhotoSubmission } from './types/history';
+import { CategoryId, CollectionItem, HistoricalSource, PhotoSubmission, TopicSubmission } from './types/history';
 import {
   loadStoredFacts,
   loadStoredCollections,
-  getAdminState,
-  setAdminState,
-  loadStoredSubmissions,
+  clearLegacyAdminStorage,
 } from './services/historyStorageService';
+import {
+  getAdminAuthIdToken,
+  signOutAdmin,
+  subscribeToAdminAuth,
+} from './services/firebase';
+import {
+  loadCachedSources,
+  subscribeToCloudSources,
+} from './services/firestoreSourcesService';
+import {
+  subscribeToTopicSubmissions,
+  updateTopicSubmissionStatus,
+} from './services/firestoreTopicSubmissionsService';
 import {
   subscribeToCloudFacts,
   saveFactToCloud,
@@ -21,8 +32,9 @@ import {
   subscribeToTranslatedFactIds,
   getFactFromCloud,
 } from './services/firestoreHistoryService';
-import { HeroSection } from './components/HeroSection';
+import { HeroSection, HAS_LOCAL_HERO_PHOTOS } from './components/HeroSection';
 import { Navbar, MobileBottomNav, AppWorkspaceView } from './components/Navbar';
+import { TabMorphTransition } from './components/TabBarThreadMorph';
 
 // Resilient dynamic import helper with automatic retry for network or dev-server transient hiccups
 function lazyWithRetry<T extends React.ComponentType<any>>(
@@ -61,7 +73,6 @@ const AdminPinModal = lazyWithRetry(() => import('./components/AdminPinModal'), 
 const FactEditorModal = lazyWithRetry(() => import('./components/FactEditorModal'), 'FactEditorModal');
 const CollectionManagerModal = lazyWithRetry(() => import('./components/CollectionManagerModal'), 'CollectionManagerModal');
 const ThemeSelectorModal = lazyWithRetry(() => import('./components/ThemeSelectorModal'), 'ThemeSelectorModal');
-const HistoricalJourneyModal = lazyWithRetry(() => import('./components/HistoricalJourneyModal'), 'HistoricalJourneyModal');
 const AppSettingsModal = lazyWithRetry(() => import('./components/AppSettingsModal'), 'AppSettingsModal');
 const SubmittedPhotosModal = lazyWithRetry(() => import('./components/SubmittedPhotosModal'), 'SubmittedPhotosModal');
 const CrossLangSyncModal = lazyWithRetry(() => import('./components/CrossLangSyncModal'), 'CrossLangSyncModal');
@@ -69,6 +80,27 @@ const TelegramBroadcastUnlockModal = lazyWithRetry(
   () => import('./components/TelegramBroadcastUnlockModal'),
   'TelegramBroadcastUnlockModal'
 );
+const TelegramConnectionModal = lazyWithRetry(
+  () => import('./components/TelegramConnectionModal'),
+  'TelegramConnectionModal'
+);
+const UserAnalyticsModal = lazyWithRetry(
+  () => import('./components/UserAnalyticsModal'),
+  'UserAnalyticsModal'
+);
+const SourcesModal = lazyWithRetry(
+  () => import('./components/SourcesModal'),
+  'SourcesModal'
+);
+const SubmitTopicModal = lazyWithRetry(
+  () => import('./components/SubmitTopicModal'),
+  'SubmitTopicModal'
+);
+const CameraMouseOverlay = lazyWithRetry(
+  () => import('./components/CameraMouseOverlay'),
+  'CameraMouseOverlay'
+);
+import { recordSiteVisitOncePerSession } from './services/userAnalyticsService';
 import { useTheme } from './context/ThemeContext';
 import { AppLanguage, useLanguage, getInitialLanguage } from './context/LanguageContext';
 import type { TranslatableFactField } from './services/aiTranslationService';
@@ -110,12 +142,39 @@ export default function App() {
   const [collections, setCollections] = useState<CollectionItem[]>(() =>
     loadStoredCollections(getInitialLanguage())
   );
-  const [isAdmin, setIsAdmin] = useState<boolean>(() => getAdminState());
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [translatedFactIds, setTranslatedFactIds] = useState<Set<number>>(
     () => new Set(loadStoredFacts('en').map((f) => f.id))
   );
-  const [photoSubmissions, setPhotoSubmissions] = useState<PhotoSubmission[]>(() => loadStoredSubmissions());
+  const [photoSubmissions, setPhotoSubmissions] = useState<PhotoSubmission[]>([]);
   const [isSubmittedPhotosOpen, setIsSubmittedPhotosOpen] = useState(false);
+  const [topicSubmissions, setTopicSubmissions] = useState<TopicSubmission[]>([]);
+  const [isSubmitTopicOpen, setIsSubmitTopicOpen] = useState<boolean>(
+    () => initialUrlRef.current.view === 'submit'
+  );
+  const [factEditorPrefill, setFactEditorPrefill] = useState<{
+    name?: string;
+    desc?: string;
+    category?: CategoryId;
+    timeSpanType?: 'single_year' | 'year_range' | 'single_century' | 'century_range';
+    startYear?: number;
+    endYear?: number;
+    isBC?: boolean;
+    startCentury?: number;
+    endCentury?: number;
+    startCenturyBC?: boolean;
+    endCenturyBC?: boolean;
+    provinceId?: string;
+    region?: string;
+    districtId?: string;
+    lat?: number;
+    lng?: number;
+    fullText?: string;
+    additionalNotes?: string;
+    imageUrl?: string;
+    imageCaption?: string;
+  } | null>(null);
+  const [importingTopicSubmissionId, setImportingTopicSubmissionId] = useState<string | null>(null);
   const [crossLangSyncTarget, setCrossLangSyncTarget] = useState<{
     fact: FactItem;
     sourceLang: AppLanguage;
@@ -131,6 +190,10 @@ export default function App() {
     error?: string;
   } | null>(null);
   const [syncToast, setSyncToast] = useState<string | null>(null);
+  const [cameraMouseEnabled, setCameraMouseEnabled] = useState<boolean>(false);
+  const handleToggleCameraMouse = useCallback(() => {
+    setCameraMouseEnabled((prev) => !prev);
+  }, []);
   const [broadcastUnlockTarget, setBroadcastUnlockTarget] = useState<{
     factId: number;
     factName: string;
@@ -194,14 +257,15 @@ export default function App() {
   );
   const [selectedYear, setSelectedYear] = useState<number | 'all'>('all');
 
-  // Hero Section, Historical Journey & Settings Modal State
+  // Hero Section & Settings Modal State
   // If URL has a direct topic, province, or specific view, open directly into that view (classic website behavior!)
   const [isHeroOpen, setIsHeroOpen] = useState<boolean>(() => {
     if (initialUrlRef.current.topicId || initialUrlRef.current.province) return false;
     if (
       initialUrlRef.current.view === 'map' ||
-      initialUrlRef.current.view === 'journey' ||
-      initialUrlRef.current.view === 'menu'
+      initialUrlRef.current.view === 'menu' ||
+      initialUrlRef.current.view === 'sources' ||
+      initialUrlRef.current.view === 'submit'
     ) {
       return false;
     }
@@ -248,9 +312,6 @@ export default function App() {
     };
   }, [hasEnteredWorkspace]);
 
-  const [isJourneyOpen, setIsJourneyOpen] = useState<boolean>(
-    () => initialUrlRef.current.view === 'journey'
-  );
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   // Map mode shared between Leaflet map and Settings Modal
@@ -262,6 +323,15 @@ export default function App() {
   const [factToEdit, setFactToEdit] = useState<FactItem | null>(null);
   const [isCollectionManagerOpen, setIsCollectionManagerOpen] = useState(false);
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
+  const [isTelegramConnectionOpen, setIsTelegramConnectionOpen] = useState(false);
+  const [isUserAnalyticsOpen, setIsUserAnalyticsOpen] = useState(false);
+  const [sources, setSources] = useState<HistoricalSource[]>(() => loadCachedSources());
+  const [sourcesLoading, setSourcesLoading] = useState<boolean>(true);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const [isSourcesOpen, setIsSourcesOpen] = useState<boolean>(
+    () => initialUrlRef.current.view === 'sources'
+  );
+  const [openSourcesWithForm, setOpenSourcesWithForm] = useState(false);
 
   // Map Point Picking state
   const [isPickingLocation, setIsPickingLocation] = useState(false);
@@ -279,14 +349,24 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
   }, []);
 
+  // Privacy-friendly website visitor counter (persists once per browser session, skips admin browsers)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void recordSiteVisitOncePerSession(language, isAdmin);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [language, isAdmin]);
+
   // Synchronize SEO meta tags, OpenGraph, canonical URL & Schema.org JSON-LD (debounced off main render path)
   useEffect(() => {
-    const activeView = isJourneyOpen
-      ? 'journey'
+    const activeView: AppWorkspaceView = isHeroOpen
+      ? 'hero'
+      : isSourcesOpen
+      ? 'sources'
+      : isSubmitTopicOpen
+      ? 'submit'
       : isMenuOpen
       ? 'menu'
-      : isHeroOpen
-      ? 'hero'
       : 'map';
 
     const timer = window.setTimeout(() => {
@@ -299,7 +379,7 @@ export default function App() {
       });
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [detailFact, selectedProvince, isHeroOpen, isJourneyOpen, isMenuOpen, facts, language]);
+  }, [detailFact, selectedProvince, isHeroOpen, isMenuOpen, isSourcesOpen, isSubmitTopicOpen, facts, language]);
 
   const handleProvinceChange = useCallback(
     (provId: string) => {
@@ -431,27 +511,65 @@ export default function App() {
       setCollections(cloudCols);
     }, language);
 
-    const unsubSubmissions = subscribeToPhotoSubmissions((subs) => {
-      setPhotoSubmissions(subs);
-    });
-
     return () => {
       unsubFacts();
       unsubCollections();
-      unsubSubmissions();
     };
   }, [language]);
 
-  // Real-time subscription to translated English fact IDs when Admin is active
+  // Verified Firebase Google Admin authentication state listener (sole source of truth for isAdmin)
+  useEffect(() => {
+    clearLegacyAdminStorage();
+    const unsubAuth = subscribeToAdminAuth((verifiedAdmin) => {
+      setIsAdmin(verifiedAdmin);
+      if (!verifiedAdmin) {
+        setPhotoSubmissions([]);
+        setIsSubmittedPhotosOpen(false);
+        setTopicSubmissions([]);
+        setIsTelegramConnectionOpen(false);
+        setIsUserAnalyticsOpen(false);
+      }
+    });
+    return () => unsubAuth();
+  }, []);
+
+  // Real-time subscription to translated English fact IDs, photo submissions, and topic submissions when Admin is active
   useEffect(() => {
     if (!isAdmin) return;
     const unsubTranslatedIds = subscribeToTranslatedFactIds((ids) => {
       setTranslatedFactIds(ids);
     });
+    const unsubSubmissions = subscribeToPhotoSubmissions((subs) => {
+      setPhotoSubmissions(subs);
+    });
+    const unsubTopicSubmissions = subscribeToTopicSubmissions((subs) => {
+      setTopicSubmissions(subs);
+    });
     return () => {
       unsubTranslatedIds();
+      unsubSubmissions();
+      unsubTopicSubmissions();
     };
   }, [isAdmin]);
+
+  // Real-time subscription to historical bibliography sources
+  useEffect(() => {
+    setSourcesLoading(true);
+    const unsubSources = subscribeToCloudSources(
+      (cloudSources) => {
+        setSources(cloudSources);
+        setSourcesLoading(false);
+        setSourcesError(null);
+      },
+      (errInfo) => {
+        setSourcesLoading(false);
+        setSourcesError(errInfo.error);
+      }
+    );
+    return () => {
+      unsubSources();
+    };
+  }, []);
 
   // 2. Initial mount effect: synchronize deep link, title and external flyTo
   useEffect(() => {
@@ -485,27 +603,37 @@ export default function App() {
           setDetailFact(found);
           setSelectedFact(found);
           setIsHeroOpen(false);
-          setIsJourneyOpen(false);
           setIsMenuOpen(false);
+          setIsSourcesOpen(false);
+          setIsSubmitTopicOpen(false);
         }
       } else {
         setDetailFact(null);
-        if (urlState.view === 'journey') {
-          setIsJourneyOpen(true);
+        if (urlState.view === 'sources') {
+          setIsSourcesOpen(true);
+          setIsSubmitTopicOpen(false);
+          setIsMenuOpen(false);
+          setIsHeroOpen(false);
+        } else if (urlState.view === 'submit') {
+          setIsSubmitTopicOpen(true);
+          setIsSourcesOpen(false);
           setIsMenuOpen(false);
           setIsHeroOpen(false);
         } else if (urlState.view === 'menu') {
           setIsMenuOpen(true);
-          setIsJourneyOpen(false);
+          setIsSourcesOpen(false);
+          setIsSubmitTopicOpen(false);
           setIsHeroOpen(false);
         } else if (urlState.view === 'map') {
           setIsHeroOpen(false);
-          setIsJourneyOpen(false);
           setIsMenuOpen(false);
+          setIsSourcesOpen(false);
+          setIsSubmitTopicOpen(false);
         } else if (urlState.view === 'hero' || !urlState.view) {
           setIsHeroOpen(true);
-          setIsJourneyOpen(false);
           setIsMenuOpen(false);
+          setIsSourcesOpen(false);
+          setIsSubmitTopicOpen(false);
         }
       }
     };
@@ -520,12 +648,16 @@ export default function App() {
         if (isPickingLocation) {
           setIsPickingLocation(false);
           setIsFactEditorOpen(true);
-        } else if (isJourneyOpen) {
-          handleCloseJourney();
         } else if (isAdminPinModalOpen) {
           setIsAdminPinModalOpen(false);
+        } else if (isUserAnalyticsOpen) {
+          setIsUserAnalyticsOpen(false);
+        } else if (isSubmittedPhotosOpen) {
+          setIsSubmittedPhotosOpen(false);
         } else if (isFactEditorOpen) {
           setIsFactEditorOpen(false);
+          setFactEditorPrefill(null);
+          setImportingTopicSubmissionId(null);
         } else if (isCollectionManagerOpen) {
           setIsCollectionManagerOpen(false);
         } else if (detailFact) {
@@ -540,8 +672,9 @@ export default function App() {
   }, [
     detailFact,
     isMenuOpen,
-    isJourneyOpen,
     isAdminPinModalOpen,
+    isUserAnalyticsOpen,
+    isSubmittedPhotosOpen,
     isFactEditorOpen,
     isCollectionManagerOpen,
     isPickingLocation,
@@ -583,16 +716,25 @@ export default function App() {
     setDetailFact(null);
     updateBrowserUrl({
       topicId: null,
-      view: isHeroOpen ? 'hero' : isJourneyOpen ? 'journey' : isMenuOpen ? 'menu' : 'map',
+      view: isHeroOpen
+        ? 'hero'
+        : isSourcesOpen
+        ? 'sources'
+        : isSubmitTopicOpen
+        ? 'submit'
+        : isMenuOpen
+        ? 'menu'
+        : 'map',
       lang: language,
       replace: false,
     });
-  }, [isHeroOpen, isJourneyOpen, isMenuOpen, language]);
+  }, [isHeroOpen, isMenuOpen, isSourcesOpen, isSubmitTopicOpen, language]);
 
   const handleEnterMap = useCallback(() => {
     setIsHeroOpen(false);
     setIsMenuOpen(false);
-    setIsJourneyOpen(false);
+    setIsSourcesOpen(false);
+    setIsSubmitTopicOpen(false);
     updateBrowserUrl({
       topicId: detailFact?.id || null,
       view: 'map',
@@ -604,13 +746,16 @@ export default function App() {
   const handleReturnToHero = useCallback(() => {
     setIsHeroOpen(true);
     setDetailFact(null);
-    setIsJourneyOpen(false);
+    setSelectedFact(null);
     setIsMenuOpen(false);
     setIsSettingsOpen(false);
     setIsFactEditorOpen(false);
     setIsCollectionManagerOpen(false);
     setIsThemeModalOpen(false);
     setIsSubmittedPhotosOpen(false);
+    setIsSubmitTopicOpen(false);
+    setIsUserAnalyticsOpen(false);
+    setIsSourcesOpen(false);
     updateBrowserUrl({
       topicId: null,
       view: 'hero',
@@ -618,29 +763,15 @@ export default function App() {
     });
   }, [language]);
 
-  const handleOpenJourney = useCallback(() => {
-    setIsHeroOpen(false);
-    setIsMenuOpen(false);
-    setIsJourneyOpen(true);
-    updateBrowserUrl({
-      view: 'journey',
-      lang: language,
-    });
-  }, [language]);
-
-  const handleCloseJourney = useCallback(() => {
-    setIsJourneyOpen(false);
-    updateBrowserUrl({
-      view: isHeroOpen ? 'hero' : isMenuOpen ? 'menu' : 'map',
-      lang: language,
-    });
-  }, [isHeroOpen, isMenuOpen, language]);
-
   const handleOpenMenu = useCallback(() => {
     setIsHeroOpen(false);
-    setIsJourneyOpen(false);
+    setIsSourcesOpen(false);
+    setIsSubmitTopicOpen(false);
+    setDetailFact(null);
+    setSelectedFact(null);
     setIsMenuOpen(true);
     updateBrowserUrl({
+      topicId: null,
       view: 'menu',
       lang: language,
     });
@@ -649,10 +780,39 @@ export default function App() {
   const handleCloseMenu = useCallback(() => {
     setIsMenuOpen(false);
     updateBrowserUrl({
-      view: isHeroOpen ? 'hero' : isJourneyOpen ? 'journey' : 'map',
+      view: isHeroOpen ? 'hero' : isSourcesOpen ? 'sources' : isSubmitTopicOpen ? 'submit' : 'map',
       lang: language,
     });
-  }, [isHeroOpen, isJourneyOpen, language]);
+  }, [isHeroOpen, isSourcesOpen, isSubmitTopicOpen, language]);
+
+  const handleOpenSources = useCallback(() => {
+    setOpenSourcesWithForm(false);
+    setIsHeroOpen(false);
+    setIsMenuOpen(false);
+    setIsSubmitTopicOpen(false);
+    setDetailFact(null);
+    setSelectedFact(null);
+    setIsSourcesOpen(true);
+    updateBrowserUrl({
+      topicId: null,
+      view: 'sources',
+      lang: language,
+    });
+  }, [language]);
+
+  const handleOpenSubmitTopic = useCallback(() => {
+    setIsHeroOpen(false);
+    setIsMenuOpen(false);
+    setIsSourcesOpen(false);
+    setDetailFact(null);
+    setSelectedFact(null);
+    setIsSubmitTopicOpen(true);
+    updateBrowserUrl({
+      topicId: null,
+      view: 'submit',
+      lang: language,
+    });
+  }, [language]);
 
   const handleSelectWorkspaceView = useCallback(
     (view: AppWorkspaceView) => {
@@ -662,18 +822,21 @@ export default function App() {
         handleEnterMap();
       } else if (view === 'menu') {
         handleOpenMenu();
-      } else if (view === 'journey') {
-        handleOpenJourney();
+      } else if (view === 'sources') {
+        handleOpenSources();
+      } else if (view === 'submit') {
+        handleOpenSubmitTopic();
       }
     },
-    [handleReturnToHero, handleEnterMap, handleOpenMenu, handleOpenJourney]
+    [handleReturnToHero, handleEnterMap, handleOpenMenu, handleOpenSources, handleOpenSubmitTopic]
   );
 
   const handleSelectFactFromHero = useCallback(
     (fact: FactItem) => {
       setIsHeroOpen(false);
       setIsMenuOpen(false);
-      setIsJourneyOpen(false);
+      setIsSourcesOpen(false);
+      setIsSubmitTopicOpen(false);
       handleSelectFact(fact);
       handleOpenDetail(fact);
     },
@@ -683,9 +846,13 @@ export default function App() {
   const handleSearchToDirectory = (query: string) => {
     setDirectorySearchTerm(query);
     setIsHeroOpen(false);
-    setIsJourneyOpen(false);
+    setIsSourcesOpen(false);
+    setIsSubmitTopicOpen(false);
+    setDetailFact(null);
+    setSelectedFact(null);
     setIsMenuOpen(true);
     updateBrowserUrl({
+      topicId: null,
       view: 'menu',
       lang: language,
     });
@@ -710,16 +877,19 @@ export default function App() {
     });
   };
 
-  // Admin Pin Success
-  const handleAdminSuccess = () => {
-    setIsAdmin(true);
-    setAdminState(true);
+  // Admin Google Sign-In Success
+  const handleAdminSuccess = useCallback(() => {
     setIsAdminPinModalOpen(false);
-  };
+  }, []);
 
   const handleAdminLogout = useCallback(() => {
+    void signOutAdmin().catch(() => {});
     setIsAdmin(false);
-    setAdminState(false);
+    setPhotoSubmissions([]);
+    setIsSubmittedPhotosOpen(false);
+    setTopicSubmissions([]);
+    setIsTelegramConnectionOpen(false);
+    setIsUserAnalyticsOpen(false);
     clearInMemoryBroadcastToken();
   }, []);
 
@@ -729,7 +899,11 @@ export default function App() {
   const handleOpenAddFact = useCallback((mode: 'photo_only' | 'standard' = 'photo_only') => {
     setFactToEdit(null);
     setPickedCoords(null);
+    setFactEditorPrefill(null);
+    setImportingTopicSubmissionId(null);
     setIsMenuOpen(false);
+    setIsSourcesOpen(false);
+    setIsSubmitTopicOpen(false);
     setIsPickingLocation(false);
     setFactEditorMode(mode);
     setIsFactEditorOpen(true);
@@ -738,6 +912,54 @@ export default function App() {
   const handleOpenEditFact = useCallback((fact: FactItem) => {
     setFactToEdit(fact);
     setPickedCoords({ lat: fact.lat, lng: fact.lng });
+    setFactEditorPrefill(null);
+    setImportingTopicSubmissionId(null);
+    setIsFactEditorOpen(true);
+  }, []);
+
+  const handleImportTopicSubmissionToEditor = useCallback((sub: TopicSubmission) => {
+    const notesParts: string[] = [];
+    if (sub.additionalNotes) {
+      notesParts.push(sub.additionalNotes);
+    }
+    if (sub.senderName) {
+      notesParts.push(`نێردراو لەلایەن: ${sub.senderName}`);
+    }
+    if (sub.topicUrl) {
+      notesParts.push(`لینکی سەرچاوە: ${sub.topicUrl}`);
+    }
+    const locParts = [sub.locationDesc, sub.district, sub.region].filter(Boolean);
+    setFactEditorPrefill({
+      name: sub.title,
+      desc: locParts.join(' — '),
+      category: sub.categoryId,
+      timeSpanType: sub.timeSpanType,
+      startYear: sub.startYear,
+      endYear: sub.endYear,
+      isBC: sub.isBC,
+      startCentury: sub.startCentury,
+      endCentury: sub.endCentury,
+      startCenturyBC: sub.startCenturyBC,
+      endCenturyBC: sub.endCenturyBC,
+      provinceId: sub.provinceId,
+      region: sub.region,
+      districtId: sub.districtId,
+      lat: sub.lat,
+      lng: sub.lng,
+      fullText: sub.topicText || (sub.topicUrl ? `سەرچاوە: ${sub.topicUrl}` : ''),
+      additionalNotes: notesParts.join('\n'),
+      imageUrl: sub.imageUrl || '',
+      imageCaption: sub.imageCaption || (sub.senderName ? `نێردراو لەلایەن: ${sub.senderName}` : ''),
+    });
+    setImportingTopicSubmissionId(sub.id);
+    setFactToEdit(null);
+    setPickedCoords(null);
+    setIsMenuOpen(false);
+    setIsSourcesOpen(false);
+    setIsSubmitTopicOpen(false);
+    setIsPickingLocation(false);
+    setIsSubmittedPhotosOpen(false);
+    setFactEditorMode('standard');
     setIsFactEditorOpen(true);
   }, []);
 
@@ -762,7 +984,8 @@ export default function App() {
       const broadcastKind: 'new' | 'existing' = options?.broadcastKind || 'new';
       const factSnapshot = buildBroadcastTopicSnapshot(fact);
 
-      if (!getInMemoryBroadcastToken()) {
+      const authToken = getInMemoryBroadcastToken() || (await getAdminAuthIdToken());
+      if (!authToken) {
         setBroadcastUnlockTarget({
           factId: fact.id,
           factName: fact.name,
@@ -822,8 +1045,8 @@ export default function App() {
           } else if (errCode === 'STORE_UNAVAILABLE') {
             showSyncToast(
               factLang === 'en'
-                ? 'Cloudflare D1 database binding (DB) is missing on your Worker.'
-                : 'بنکەی زانیاری Cloudflare D1 (بە ناوی DB) لە ڕێکخستنەکانی Worker نەبەستراوەتەوە.'
+                ? 'Server database store is currently unavailable.'
+                : 'بنکەی زانیاریی سێرڤەر لە ئێستادا بەردەست نییە.'
             );
           } else if (errCode === 'TOPIC_NOT_FOUND') {
             showSyncToast(
@@ -869,6 +1092,11 @@ export default function App() {
     setPickedCoords(null);
 
     const isEditFlow = options?.isEdit ?? exists;
+    const importedSubId = !isEditFlow ? importingTopicSubmissionId : null;
+    if (importedSubId) {
+      setImportingTopicSubmissionId(null);
+      setFactEditorPrefill(null);
+    }
     const shouldBroadcastOnSave =
       isAdmin &&
       !options?.deferBroadcast &&
@@ -877,6 +1105,11 @@ export default function App() {
     // Persist text/topic data to Firestore cloud (URLs only, zero binary uploads)
     const cloudSavePromise = saveFactToCloud(savedFact, language)
       .then(async () => {
+        if (importedSubId) {
+          void updateTopicSubmissionStatus(importedSubId, 'approved').catch((err) => {
+            console.warn('Failed to mark topic submission as approved:', err);
+          });
+        }
         if (shouldBroadcastOnSave) {
           await triggerTelegramBroadcast(savedFact, language, {
             force: isEditFlow,
@@ -1274,17 +1507,43 @@ export default function App() {
   );
 
   const pendingSubmissionsCount = photoSubmissions.filter((s) => s.status === 'pending').length;
+  const pendingTopicSubmissionsCount = topicSubmissions.filter((s) => s.status === 'pending').length;
+  const totalPendingSubmissionsCount = pendingSubmissionsCount + pendingTopicSubmissionsCount;
   const activeWorkspaceView: AppWorkspaceView = isHeroOpen
     ? 'hero'
-    : isJourneyOpen
-    ? 'journey'
+    : isSourcesOpen
+    ? 'sources'
+    : isSubmitTopicOpen
+    ? 'submit'
     : isMenuOpen
     ? 'menu'
     : 'map';
 
+  const prevWorkspaceViewRef = useRef<AppWorkspaceView>(activeWorkspaceView);
+  const tabMorphSeqRef = useRef<number>(0);
+  const [tabMorphTransition, setTabMorphTransition] = useState<TabMorphTransition | null>(null);
+
+  useLayoutEffect(() => {
+    const prev = prevWorkspaceViewRef.current;
+    if (prev !== activeWorkspaceView) {
+      prevWorkspaceViewRef.current = activeWorkspaceView;
+      tabMorphSeqRef.current += 1;
+      const seq = tabMorphSeqRef.current;
+      setTabMorphTransition({
+        id: seq,
+        from: prev,
+        to: activeWorkspaceView,
+      });
+    }
+  }, [activeWorkspaceView]);
+
+  const handleCompleteTabMorph = useCallback((completedId: number) => {
+    setTabMorphTransition((cur) => (cur && cur.id === completedId ? null : cur));
+  }, []);
+
   return (
     <div
-      className={`h-full h-[100dvh] w-full overflow-hidden flex flex-col font-sans selection:bg-amber-500 selection:text-black text-xs ${
+      className={`relative h-full h-[100dvh] w-full overflow-hidden flex flex-col font-sans selection:bg-amber-500 selection:text-black text-xs ${
         colorMode === 'light' ? 'bg-[#f7f6f2] text-slate-900' : 'bg-[#05070e] text-slate-100'
       }`}
     >
@@ -1295,6 +1554,10 @@ export default function App() {
           onSelectView={handleSelectWorkspaceView}
           onOpenHero={handleReturnToHero}
           onOpenSettings={handleOpenSettings}
+          cameraMouseEnabled={cameraMouseEnabled}
+          onToggleCameraMouse={handleToggleCameraMouse}
+          morphTransition={tabMorphTransition}
+          onMorphComplete={handleCompleteTabMorph}
           factsCount={facts.length}
         />
       )}
@@ -1303,15 +1566,7 @@ export default function App() {
       <main className="relative flex-1 min-h-0 w-full h-full overflow-hidden">
         {/* Full Viewport Interactive Kurdish Clean Dark Map (lazy-loaded & mounted only after leaving Hero) */}
         {hasEnteredWorkspace && (
-          <React.Suspense
-            fallback={
-              <div
-                className={`w-full h-full ${
-                  colorMode === 'light' ? 'bg-[#f7f6f2]' : 'bg-[#05070e]'
-                }`}
-              />
-            }
-          >
+          <React.Suspense fallback={null}>
             <KurdishDarkLeafletMap
               facts={facts}
               selectedFact={selectedFact}
@@ -1327,7 +1582,6 @@ export default function App() {
               mapMode={mapMode}
               setMapMode={setMapMode}
               onOpenMenu={handleOpenMenu}
-              onOpenJourney={handleOpenJourney}
               onOpenTheme={handleOpenTheme}
               activeTagFilter={selectedCategory}
               setActiveTagFilter={setSelectedCategory}
@@ -1339,7 +1593,7 @@ export default function App() {
               onTriggerAdminPin={handleTriggerAdminPin}
               onOpenAddFact={handleOpenAddFact}
               onOpenSubmittedPhotos={handleOpenSubmittedPhotos}
-              pendingSubmissionsCount={pendingSubmissionsCount}
+              pendingSubmissionsCount={totalPendingSubmissionsCount}
               onLogoutAdmin={handleAdminLogout}
               isPickingLocation={isPickingLocation}
               onPickLocation={handlePickLocationOnMap}
@@ -1356,19 +1610,11 @@ export default function App() {
         {/* Workspace View for Archive Directory (پێڕست) */}
         {isMenuOpen && (
           <div
-            className={`absolute inset-0 z-30 flex flex-col overflow-hidden animate-page-enter ${
+            className={`absolute inset-0 z-30 flex flex-col overflow-hidden ${
               colorMode === 'light' ? 'bg-[#f7f6f2] text-slate-900' : 'bg-[#030611] text-slate-100'
             }`}
           >
-            <React.Suspense
-              fallback={
-                <div
-                  className={`w-full h-full ${
-                    colorMode === 'light' ? 'bg-[#f7f6f2]' : 'bg-[#030611]'
-                  }`}
-                />
-              }
-            >
+            <React.Suspense fallback={null}>
               <FactsList
                 facts={facts}
                 selectedFact={selectedFact}
@@ -1385,7 +1631,7 @@ export default function App() {
                 translatedFactIds={translatedFactIds}
                 onOpenAddFact={handleOpenAddFact}
                 onOpenSubmittedPhotos={handleOpenSubmittedPhotos}
-                pendingSubmissionsCount={pendingSubmissionsCount}
+                pendingSubmissionsCount={totalPendingSubmissionsCount}
                 onOpenEditFact={handleOpenEditFact}
                 onSendToTelegram={isAdmin ? handleSendToTelegramStable : undefined}
                 onOpenCollectionManager={handleOpenCollectionManager}
@@ -1401,34 +1647,73 @@ export default function App() {
           </div>
         )}
 
-        {/* Workspace View for History Cards (گەشتی مێژوویی) inside <main> so tabs & Home button remain visible */}
-        <React.Suspense fallback={null}>
-          <HistoricalJourneyModal
-            isOpen={isJourneyOpen}
-            onClose={handleCloseJourney}
-            onOpenHero={handleReturnToHero}
+        {/* Workspace View for Sources & Bibliography (سەرچاوە) */}
+        {isSourcesOpen && (
+          <div
+            className={`absolute inset-0 z-30 flex flex-col overflow-hidden ${
+              colorMode === 'light' ? 'bg-[#f4f3ef] text-slate-900' : 'bg-[#030611] text-slate-100'
+            }`}
+          >
+            <React.Suspense fallback={null}>
+              <SourcesModal
+                variant="page"
+                isOpen={isSourcesOpen}
+                onClose={handleEnterMap}
+                sources={sources}
+                isAdmin={isAdmin}
+                initialOpenForm={openSourcesWithForm}
+                loading={sourcesLoading}
+                error={sourcesError}
+                onSourcesChanged={setSources}
+              />
+            </React.Suspense>
+          </div>
+        )}
+
+        {/* Workspace View for Public Topic Submission (ناردنی بابەت) */}
+        {isSubmitTopicOpen && (
+          <div
+            className={`absolute inset-0 z-30 flex flex-col overflow-hidden ${
+              colorMode === 'light' ? 'bg-[#f4f3ef] text-slate-900' : 'bg-[#030611] text-slate-100'
+            }`}
+          >
+            <React.Suspense fallback={null}>
+              <SubmitTopicModal
+                variant="page"
+                isOpen={isSubmitTopicOpen}
+                onClose={handleEnterMap}
+              />
+            </React.Suspense>
+          </div>
+        )}
+
+        {/* Entrance Hero Section (rendered inside workspace so bottom bar & thread morph stay seamless across all 5 tabs) */}
+        {isHeroOpen && (
+          <HeroSection
             facts={facts}
-            onOpenDetail={(fact: FactItem) => {
-              setIsJourneyOpen(false);
-              handleOpenDetail(fact);
-            }}
-            onFlyToFact={(fact: FactItem) => {
-              setIsJourneyOpen(false);
-              handleEnterMap();
-              handleSelectFact(fact);
-            }}
+            onEnterMap={handleEnterMap}
+            onOpenMenu={handleOpenMenu}
+            onOpenSettings={handleOpenSettings}
+            onOpenSources={handleOpenSources}
+            onSelectFactFromHero={handleSelectFactFromHero}
+            onSearchToDirectory={handleSearchToDirectory}
+            cameraMouseEnabled={cameraMouseEnabled}
+            onToggleCameraMouse={handleToggleCameraMouse}
           />
-        </React.Suspense>
+        )}
+
       </main>
 
-      {/* Mobile Bottom Navigation Tabs when outside Hero (includes Home button) */}
-      {!isHeroOpen && (
-        <MobileBottomNav
-          activeView={activeWorkspaceView}
-          onSelectView={handleSelectWorkspaceView}
-          onOpenHero={handleReturnToHero}
-        />
-      )}
+      {/* Unified Persistent Bottom Navigation Tabs Across All Views (Home, Map, Archive, Sources, Send Topic) */}
+      <MobileBottomNav
+        activeView={activeWorkspaceView}
+        onSelectView={handleSelectWorkspaceView}
+        onOpenHero={handleReturnToHero}
+        onOpenSources={handleOpenSources}
+        morphTransition={tabMorphTransition}
+        onMorphComplete={handleCompleteTabMorph}
+        forceDark={isHeroOpen && HAS_LOCAL_HERO_PHOTOS}
+      />
 
       {/* Lazy loaded modals suspended seamlessly without blocking initial page render */}
       <React.Suspense fallback={null}>
@@ -1492,7 +1777,11 @@ export default function App() {
         {/* Fact Editor Modal (Add/Edit Fact, Relations Linking, Coordinates, Notes) */}
         <FactEditorModal
           isOpen={isFactEditorOpen}
-          onClose={() => setIsFactEditorOpen(false)}
+          onClose={() => {
+            setIsFactEditorOpen(false);
+            setFactEditorPrefill(null);
+            setImportingTopicSubmissionId(null);
+          }}
           factToEdit={factToEdit}
           initialMode={factEditorMode}
           collections={collections}
@@ -1512,6 +1801,7 @@ export default function App() {
           pickedCoords={pickedCoords}
           totalFactsCount={facts.length}
           translatedFactIds={translatedFactIds}
+          prefillDraft={factEditorPrefill}
         />
 
         {/* Collection Manager Modal (Manage collections for Menu) */}
@@ -1564,35 +1854,49 @@ export default function App() {
           onOpenBroadcastDirectory={() => {
             setIsSettingsOpen(false);
             setIsHeroOpen(false);
+            setIsSourcesOpen(false);
+            setIsSubmitTopicOpen(false);
             setIsMenuOpen(true);
           }}
-          pendingSubmissionsCount={pendingSubmissionsCount}
+          onOpenTelegramConnection={() => {
+            setIsSettingsOpen(false);
+            setIsTelegramConnectionOpen(true);
+          }}
+          onOpenUserAnalytics={() => {
+            setIsSettingsOpen(false);
+            setIsUserAnalyticsOpen(true);
+          }}
+          onOpenManageSources={() => {
+            setIsSettingsOpen(false);
+            setIsHeroOpen(false);
+            setIsMenuOpen(false);
+            setIsSubmitTopicOpen(false);
+            setOpenSourcesWithForm(true);
+            setIsSourcesOpen(true);
+            updateBrowserUrl({
+              view: 'sources',
+              lang: language,
+            });
+          }}
+          sourcesCount={sources.length}
+          pendingSubmissionsCount={totalPendingSubmissionsCount}
           factsCount={facts.length}
+          cameraMouseEnabled={cameraMouseEnabled}
+          onToggleCameraMouse={handleToggleCameraMouse}
         />
       </React.Suspense>
-
-      {/* Entrance Hero Section (eagerly loaded for instant zero-flash mobile first paint) */}
-      {isHeroOpen && (
-        <HeroSection
-          facts={facts}
-          onEnterMap={handleEnterMap}
-          onOpenJourney={handleOpenJourney}
-          onOpenMenu={handleOpenMenu}
-          onOpenSettings={handleOpenSettings}
-          onSelectFactFromHero={handleSelectFactFromHero}
-          onSearchToDirectory={handleSearchToDirectory}
-        />
-      )}
 
       {/* Lazy loaded secondary modals */}
       <React.Suspense fallback={null}>
 
-      {/* Admin Submitted Photos Moderation Modal (وێنە نێردراوەکان) */}
+      {/* Admin Submitted Photos & Topics Moderation Modal (وێنە و بابەتە نێردراوەکان) */}
       {isAdmin && isSubmittedPhotosOpen && (
         <SubmittedPhotosModal
           isOpen={isSubmittedPhotosOpen}
           onClose={() => setIsSubmittedPhotosOpen(false)}
           submissions={photoSubmissions}
+          topicSubmissions={topicSubmissions}
+          initialTab={pendingSubmissionsCount === 0 && pendingTopicSubmissionsCount > 0 ? 'topics' : 'photos'}
           allFacts={facts}
           onFactUpdated={(updatedFact: FactItem) => {
             setFacts((prev) => prev.map((f) => (f.id === updatedFact.id ? updatedFact : f)));
@@ -1603,6 +1907,7 @@ export default function App() {
             handleSelectFact(fact);
             handleOpenDetail(fact);
           }}
+          onImportTopicToEditor={handleImportTopicSubmissionToEditor}
         />
       )}
 
@@ -1640,6 +1945,24 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Telegram Bot Connection / Webhook & Polling Setup Modal */}
+      {isAdmin && isTelegramConnectionOpen && (
+        <TelegramConnectionModal
+          isOpen={isTelegramConnectionOpen}
+          onClose={() => setIsTelegramConnectionOpen(false)}
+        />
+      )}
+
+      {/* Admin User & Visitor Analytics Modal (ڕێژەی بەکارهێنەران) */}
+      {isAdmin && isUserAnalyticsOpen && (
+        <UserAnalyticsModal
+          isOpen={isUserAnalyticsOpen}
+          onClose={() => setIsUserAnalyticsOpen(false)}
+        />
+      )}
+
+      {/* Historical Bibliography now renders inline as a workspace tab inside <main> */}
 
       {/* Untranslated Topic Notice when switching to English on a topic only in Master ckb */}
       {untranslatedTopicNotice && (
@@ -1777,7 +2100,13 @@ export default function App() {
           {syncToast}
         </div>
       )}
-    </React.Suspense>
-  </div>
-);
+      {cameraMouseEnabled && (
+        <CameraMouseOverlay
+          isOpen={cameraMouseEnabled}
+          onClose={() => setCameraMouseEnabled(false)}
+        />
+      )}
+      </React.Suspense>
+    </div>
+  );
 }

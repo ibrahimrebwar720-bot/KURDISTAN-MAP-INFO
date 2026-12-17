@@ -60,6 +60,7 @@ export default defineConfig(() => {
             '**/*CollectionManagerModal*',
             '**/*CrossLangSyncModal*',
             '**/*TelegramBroadcastUnlockModal*',
+            '**/*TelegramConnectionModal*',
           ],
           navigateFallbackDenylist: [/^\/api\//],
           // Online-first runtime caching strategy for Firestore & Maps data

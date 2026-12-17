@@ -2419,3 +2419,38 @@ export function filterFactsByProvince(facts: FactItem[], provinceId: string): Fa
     return matched ? matched.id === provinceId : false;
   });
 }
+
+const ROAD_ADDRESS_NOISE_RE = /\b(road|rd|street|st|avenue|ave|highway|hwy|route|rte|lane|ln|boulevard|blvd|drive|dr|way)\b|شەقام|ڕێگا|جادە/i;
+
+/**
+ * Returns a clean Province or City label only (strips street/road suffixes such as "Tikrit-Kirkuk road").
+ */
+export function getCleanLocationLabel(fact: FactItem, lang: AppLanguage = 'ckb'): string {
+  const matched = matchFactToProvince(fact, lang);
+  if (matched && matched.id !== 'outside_global' && !INVALID_OUTSIDE_PROVINCE_IDS.has(matched.id) && matched.name) {
+    return matched.name;
+  }
+
+  const cleanSegment = (raw?: string): string => {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    const segments = trimmed
+      .split(/[,،|/]/)
+      .map((s) => s.trim())
+      .filter((s) => s && !ROAD_ADDRESS_NOISE_RE.test(s) && !/^\d+$/.test(s));
+    return segments[0] || '';
+  };
+
+  const regionClean = cleanSegment(fact.region);
+  if (regionClean && isValidOutsideRegionLabel(regionClean)) {
+    return regionClean;
+  }
+
+  const descClean = cleanSegment(fact.desc);
+  if (descClean && isValidOutsideRegionLabel(descClean)) {
+    return descClean;
+  }
+
+  if (matched?.name) return matched.name;
+  return lang === 'en' ? 'Kurdistan' : 'کوردستان';
+}

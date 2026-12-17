@@ -98,8 +98,8 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
       if (mode === 'env') {
         setError(
           isEn
-            ? 'ADMIN_PASSCODE is currently locked by Cloudflare Variables & Secrets. Edit or remove it in your Cloudflare Worker settings.'
-            : 'کۆدی ADMIN_PASSCODE لە ڕێکخستنەکانی Cloudflare Secrets دانراوە. لەوێ بیگۆڕە یان بیسڕەوە تا بتوانیت لێرەوە دایبنێیت.'
+            ? 'ADMIN_PASSCODE is currently locked by Server Secrets. Edit or remove it in Settings > Secrets.'
+            : 'کۆدی ADMIN_PASSCODE لە ڕێکخستنەکانی Secretsـی سێرڤەر دانراوە. لەوێ بیگۆڕە یان بیسڕەوە تا بتوانیت لێرەوە دایبنێیت.'
         );
         return;
       }
@@ -154,8 +154,8 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
           setMode('env');
           setError(
             isEn
-              ? 'ADMIN_PASSCODE is set in Cloudflare environment variables. Update it there.'
-              : 'کۆدی ADMIN_PASSCODE لە ڕێکخستنەکانی Cloudflare دانراوە و دەبێت لەوێ بگۆڕدرێت.'
+              ? 'ADMIN_PASSCODE is set in Server Secrets. Update it in Settings > Secrets.'
+              : 'کۆدی ADMIN_PASSCODE لە ڕێکخستنەکانی Secretsـی سێرڤەر دانراوە و دەبێت لەوێ بگۆڕدرێت.'
           );
         } else {
           setError(err instanceof Error ? err.message : 'Failed to reset passcode.');
@@ -213,8 +213,8 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
         setError(
           effectiveMode === 'env'
             ? isEn
-              ? 'Incorrect broadcast passcode. This server uses the ADMIN_PASSCODE secret: if you changed it in Cloudflare Secrets, redeploy your site (note: Cloudflare Secrets do not affect AI Studio preview).'
-              : 'کۆدی ناردن هەڵەیە! ئەم سێرڤەرە کۆدی ADMIN_PASSCODE بەکاردەهێنێت: ئەگەر لە Cloudflare Secrets زیادیشت کردبێت، دەبێت ماڵپەڕەکەت دووبارە دیپلۆی بکەیتەوە (لێرە لە پێشبینینی AI Studio، سێکریتەکانی Cloudflare کار ناکەن).'
+              ? 'Incorrect broadcast passcode. This server uses the ADMIN_PASSCODE secret configured in Settings > Secrets.'
+              : 'کۆدی ناردن هەڵەیە! ئەم سێرڤەرە کۆدی ADMIN_PASSCODEـی ناو Settings > Secrets بەکاردەهێنێت.'
             : isEn
             ? 'Incorrect broadcast passcode. Another passcode is saved in the database — click below to reset it or send /resetcode to your bot.'
             : 'کۆدی ناردن هەڵەیە! کۆدێکی تر پێشتر لە بنکەی زانیاری تۆمارکراوە — لە خوارەوە دەتوانیت کۆدەکە بگۆڕیت یان فەرمانی /resetcode بۆ بۆت بنێریت.'
@@ -294,8 +294,8 @@ export const TelegramBroadcastUnlockModal: React.FC<Props> = ({
               {isResetView
                 ? mode === 'env'
                   ? isEn
-                    ? 'Your broadcast passcode is currently managed by the ADMIN_PASSCODE secret in Cloudflare Worker Settings.'
-                    : 'ئێستا کۆدی ناردن لە ڕێگەی ADMIN_PASSCODE لە ڕێکخستنەکانی Cloudflare Secrets بەڕێوەدەبرێت؛ لەوێ دەتوانیت بیگۆڕیت یان بیسڕیتەوە.'
+                    ? 'Your broadcast passcode is currently managed by the ADMIN_PASSCODE secret in Settings > Secrets.'
+                    : 'ئێستا کۆدی ناردن لە ڕێگەی ADMIN_PASSCODE لە Settings > Secrets بەڕێوەدەبرێت؛ لەوێ دەتوانیت بیگۆڕیت یان بیسڕیتەوە.'
                   : isEn
                   ? 'Verify ownership with your Telegram Bot Token (or Webhook Secret) to set a new passcode, or send /setcode NEW_CODE privately to your bot on Telegram.'
                   : 'تۆکنی بۆتی تێلیگرام (TELEGRAM_BOT_TOKEN) یان کۆدی Webhook بنووسە بۆ دانانی کۆدێکی نوێ، یان لە ناو تێلیگرام فەرمانی /setcode بنێرە بۆ بۆتەکەت.'
