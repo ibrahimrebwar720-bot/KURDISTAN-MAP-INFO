@@ -13,6 +13,7 @@ import {
 } from './services/firebase';
 import {
   loadCachedSources,
+  syncCloudSourcesWithCache,
   subscribeToCloudSources,
 } from './services/firestoreSourcesService';
 import {
@@ -20,6 +21,8 @@ import {
   updateTopicSubmissionStatus,
 } from './services/firestoreTopicSubmissionsService';
 import {
+  syncCloudFactsWithCache,
+  syncCloudCollectionsWithCache,
   subscribeToCloudFacts,
   saveFactToCloud,
   deleteFactFromCloud,
@@ -96,10 +99,11 @@ const SubmitTopicModal = lazyWithRetry(
   () => import('./components/SubmitTopicModal'),
   'SubmitTopicModal'
 );
-const CameraMouseOverlay = lazyWithRetry(
-  () => import('./components/CameraMouseOverlay'),
-  'CameraMouseOverlay'
+const SmartTranslatorModal = lazyWithRetry(
+  () => import('./components/SmartTranslatorModal').then((m) => ({ default: m.SmartTranslatorModal })),
+  'SmartTranslatorModal'
 );
+import type { SmartTranslatorPrefillDraft } from './components/SmartTranslatorModal';
 import { recordSiteVisitOncePerSession } from './services/userAnalyticsService';
 import { useTheme } from './context/ThemeContext';
 import { AppLanguage, useLanguage, getInitialLanguage } from './context/LanguageContext';
@@ -138,6 +142,9 @@ export default function App() {
     }
     return loaded;
   });
+  const [isFactsLoading, setIsFactsLoading] = useState<boolean>(
+    () => loadStoredFacts(getInitialLanguage()).length === 0
+  );
 
   const [collections, setCollections] = useState<CollectionItem[]>(() =>
     loadStoredCollections(getInitialLanguage())
@@ -190,10 +197,6 @@ export default function App() {
     error?: string;
   } | null>(null);
   const [syncToast, setSyncToast] = useState<string | null>(null);
-  const [cameraMouseEnabled, setCameraMouseEnabled] = useState<boolean>(false);
-  const handleToggleCameraMouse = useCallback(() => {
-    setCameraMouseEnabled((prev) => !prev);
-  }, []);
   const [broadcastUnlockTarget, setBroadcastUnlockTarget] = useState<{
     factId: number;
     factName: string;
@@ -325,6 +328,7 @@ export default function App() {
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
   const [isTelegramConnectionOpen, setIsTelegramConnectionOpen] = useState(false);
   const [isUserAnalyticsOpen, setIsUserAnalyticsOpen] = useState(false);
+  const [isSmartTranslatorOpen, setIsSmartTranslatorOpen] = useState(false);
   const [sources, setSources] = useState<HistoricalSource[]>(() => loadCachedSources());
   const [sourcesLoading, setSourcesLoading] = useState<boolean>(true);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
@@ -433,8 +437,11 @@ export default function App() {
     return () => document.removeEventListener('copy', handleCopy);
   }, [isEn]);
 
-  // 1. Real-time Firebase Cloud Database synchronization for all users worldwide (isolated per language)
+  // 1. Low-read version-checked cloud sync for public visitors (isolated per language).
+  // Live onSnapshot listeners are attached strictly when verified Admin is signed in (below).
   useEffect(() => {
+    let cancelled = false;
+
     if (prevLanguageRef.current !== language) {
       if (detailFact) {
         pendingTopicSwitchRef.current = { id: detailFact.id, name: detailFact.name };
@@ -446,14 +453,17 @@ export default function App() {
 
     const cachedFacts = loadStoredFacts(language);
     setFacts(cachedFacts);
+    setIsFactsLoading(cachedFacts.length === 0);
     setCollections(loadStoredCollections(language));
     setSelectedFact((prev) => (prev ? cachedFacts.find((f) => f.id === prev.id) || null : null));
     setDetailFact((prev) => (prev ? cachedFacts.find((f) => f.id === prev.id) || null : null));
     setIsFactEditorOpen(false);
     setUntranslatedTopicNotice(null);
 
-    const unsubFacts = subscribeToCloudFacts((cloudFacts) => {
+    const applyFactsUpdate = (cloudFacts: FactItem[]) => {
+      if (cancelled) return;
       setFacts(cloudFacts);
+      setIsFactsLoading(false);
 
       // Handle cross-language open-topic preservation gracefully
       if (pendingTopicSwitchRef.current) {
@@ -505,17 +515,34 @@ export default function App() {
         }
         return null;
       });
-    }, language);
+    };
 
-    const unsubCollections = subscribeToCloudCollections((cloudCols) => {
-      setCollections(cloudCols);
-    }, language);
+    if (isAdmin) {
+      const unsubFacts = subscribeToCloudFacts(applyFactsUpdate, language);
+      const unsubCollections = subscribeToCloudCollections((cloudCols) => {
+        if (!cancelled) setCollections(cloudCols);
+      }, language);
+
+      return () => {
+        cancelled = true;
+        unsubFacts();
+        unsubCollections();
+      };
+    }
+
+    void syncCloudFactsWithCache(language)
+      .then(applyFactsUpdate)
+      .finally(() => {
+        if (!cancelled) setIsFactsLoading(false);
+      });
+    void syncCloudCollectionsWithCache(language).then((cloudCols) => {
+      if (!cancelled) setCollections(cloudCols);
+    });
 
     return () => {
-      unsubFacts();
-      unsubCollections();
+      cancelled = true;
     };
-  }, [language]);
+  }, [language, isAdmin]);
 
   // Verified Firebase Google Admin authentication state listener (sole source of truth for isAdmin)
   useEffect(() => {
@@ -528,6 +555,7 @@ export default function App() {
         setTopicSubmissions([]);
         setIsTelegramConnectionOpen(false);
         setIsUserAnalyticsOpen(false);
+        setIsSmartTranslatorOpen(false);
       }
     });
     return () => unsubAuth();
@@ -552,24 +580,49 @@ export default function App() {
     };
   }, [isAdmin]);
 
-  // Real-time subscription to historical bibliography sources
+  // Historical bibliography sources:
+  // - Admin: live onSnapshot listener for real-time moderation.
+  // - Public visitors: lazy version-checked sync ONLY when the Sources view is opened (0 reads on startup).
   useEffect(() => {
+    if (isAdmin) {
+      setSourcesLoading(true);
+      const unsubSources = subscribeToCloudSources(
+        (cloudSources) => {
+          setSources(cloudSources);
+          setSourcesLoading(false);
+          setSourcesError(null);
+        },
+        (errInfo) => {
+          setSourcesLoading(false);
+          setSourcesError(errInfo.error);
+        }
+      );
+      return () => {
+        unsubSources();
+      };
+    }
+
+    if (!isSourcesOpen) return;
+
+    let cancelled = false;
     setSourcesLoading(true);
-    const unsubSources = subscribeToCloudSources(
-      (cloudSources) => {
+    void syncCloudSourcesWithCache()
+      .then((cloudSources) => {
+        if (cancelled) return;
         setSources(cloudSources);
         setSourcesLoading(false);
         setSourcesError(null);
-      },
-      (errInfo) => {
+      })
+      .catch((err) => {
+        if (cancelled) return;
         setSourcesLoading(false);
-        setSourcesError(errInfo.error);
-      }
-    );
+        setSourcesError(err instanceof Error ? err.message : String(err));
+      });
+
     return () => {
-      unsubSources();
+      cancelled = true;
     };
-  }, []);
+  }, [isAdmin, isSourcesOpen]);
 
   // 2. Initial mount effect: synchronize deep link, title and external flyTo
   useEffect(() => {
@@ -652,6 +705,8 @@ export default function App() {
           setIsAdminPinModalOpen(false);
         } else if (isUserAnalyticsOpen) {
           setIsUserAnalyticsOpen(false);
+        } else if (isSmartTranslatorOpen) {
+          setIsSmartTranslatorOpen(false);
         } else if (isSubmittedPhotosOpen) {
           setIsSubmittedPhotosOpen(false);
         } else if (isFactEditorOpen) {
@@ -674,6 +729,7 @@ export default function App() {
     isMenuOpen,
     isAdminPinModalOpen,
     isUserAnalyticsOpen,
+    isSmartTranslatorOpen,
     isSubmittedPhotosOpen,
     isFactEditorOpen,
     isCollectionManagerOpen,
@@ -914,6 +970,22 @@ export default function App() {
     setPickedCoords({ lat: fact.lat, lng: fact.lng });
     setFactEditorPrefill(null);
     setImportingTopicSubmissionId(null);
+    setIsFactEditorOpen(true);
+  }, []);
+
+  const handleOpenSmartTranslator = useCallback(() => {
+    setIsSmartTranslatorOpen(true);
+  }, []);
+
+  const handleImportSmartTranslatorToEditor = useCallback((draft: SmartTranslatorPrefillDraft) => {
+    setFactToEdit(null);
+    setFactEditorMode('standard');
+    setFactEditorPrefill(draft);
+    setPickedCoords(
+      typeof draft.lat === 'number' && typeof draft.lng === 'number'
+        ? { lat: draft.lat, lng: draft.lng }
+        : null
+    );
     setIsFactEditorOpen(true);
   }, []);
 
@@ -1554,11 +1626,10 @@ export default function App() {
           onSelectView={handleSelectWorkspaceView}
           onOpenHero={handleReturnToHero}
           onOpenSettings={handleOpenSettings}
-          cameraMouseEnabled={cameraMouseEnabled}
-          onToggleCameraMouse={handleToggleCameraMouse}
           morphTransition={tabMorphTransition}
           onMorphComplete={handleCompleteTabMorph}
           factsCount={facts.length}
+          archiveStyle={activeWorkspaceView === 'menu'}
         />
       )}
 
@@ -1610,13 +1681,16 @@ export default function App() {
         {/* Workspace View for Archive Directory (پێڕست) */}
         {isMenuOpen && (
           <div
-            className={`absolute inset-0 z-30 flex flex-col overflow-hidden ${
-              colorMode === 'light' ? 'bg-[#f7f6f2] text-slate-900' : 'bg-[#030611] text-slate-100'
+            className={`absolute inset-0 z-30 flex flex-col overflow-hidden transition-colors ${
+              colorMode === 'light'
+                ? 'bg-[#F7F5EF] text-[#292821]'
+                : 'bg-[#12110E] text-[#EFEAE0]'
             }`}
           >
             <React.Suspense fallback={null}>
               <FactsList
                 facts={facts}
+                isLoading={isFactsLoading}
                 selectedFact={selectedFact}
                 onSelectFact={handleSelectFactFromDirectory}
                 onOpenDetail={handleOpenDetail}
@@ -1630,6 +1704,7 @@ export default function App() {
                 isAdmin={isAdmin}
                 translatedFactIds={translatedFactIds}
                 onOpenAddFact={handleOpenAddFact}
+                onOpenSmartTranslator={isAdmin ? handleOpenSmartTranslator : undefined}
                 onOpenSubmittedPhotos={handleOpenSubmittedPhotos}
                 pendingSubmissionsCount={totalPendingSubmissionsCount}
                 onOpenEditFact={handleOpenEditFact}
@@ -1697,8 +1772,6 @@ export default function App() {
             onOpenSources={handleOpenSources}
             onSelectFactFromHero={handleSelectFactFromHero}
             onSearchToDirectory={handleSearchToDirectory}
-            cameraMouseEnabled={cameraMouseEnabled}
-            onToggleCameraMouse={handleToggleCameraMouse}
           />
         )}
 
@@ -1713,6 +1786,7 @@ export default function App() {
         morphTransition={tabMorphTransition}
         onMorphComplete={handleCompleteTabMorph}
         forceDark={isHeroOpen && HAS_LOCAL_HERO_PHOTOS}
+        archiveStyle={activeWorkspaceView === 'menu'}
       />
 
       {/* Lazy loaded modals suspended seamlessly without blocking initial page render */}
@@ -1866,6 +1940,10 @@ export default function App() {
             setIsSettingsOpen(false);
             setIsUserAnalyticsOpen(true);
           }}
+          onOpenSmartTranslator={() => {
+            setIsSettingsOpen(false);
+            setIsSmartTranslatorOpen(true);
+          }}
           onOpenManageSources={() => {
             setIsSettingsOpen(false);
             setIsHeroOpen(false);
@@ -1881,8 +1959,6 @@ export default function App() {
           sourcesCount={sources.length}
           pendingSubmissionsCount={totalPendingSubmissionsCount}
           factsCount={facts.length}
-          cameraMouseEnabled={cameraMouseEnabled}
-          onToggleCameraMouse={handleToggleCameraMouse}
         />
       </React.Suspense>
 
@@ -1960,6 +2036,27 @@ export default function App() {
           isOpen={isUserAnalyticsOpen}
           onClose={() => setIsUserAnalyticsOpen(false)}
         />
+      )}
+
+      {/* Admin Smart Translator Modal (بەشی وەرگێڕی زیرەک) */}
+      {isAdmin && isSmartTranslatorOpen && (
+        <React.Suspense fallback={null}>
+          <SmartTranslatorModal
+            isOpen={isSmartTranslatorOpen}
+            onClose={() => setIsSmartTranslatorOpen(false)}
+            totalFactsCount={facts.length}
+            onSaveFactDirect={(
+              fact: FactItem,
+              opts?: { isEdit?: boolean; notifyTelegram?: boolean }
+            ) => {
+              handleSaveFact(fact, {
+                isEdit: opts?.isEdit ?? false,
+                notifyTelegram: opts?.notifyTelegram,
+              });
+            }}
+            onOpenInFullEditor={handleImportSmartTranslatorToEditor}
+          />
+        </React.Suspense>
       )}
 
       {/* Historical Bibliography now renders inline as a workspace tab inside <main> */}
@@ -2099,12 +2196,6 @@ export default function App() {
         >
           {syncToast}
         </div>
-      )}
-      {cameraMouseEnabled && (
-        <CameraMouseOverlay
-          isOpen={cameraMouseEnabled}
-          onClose={() => setCameraMouseEnabled(false)}
-        />
       )}
       </React.Suspense>
     </div>

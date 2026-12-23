@@ -420,6 +420,36 @@ service cloud.firestore {
         && data.updatedAt is number;
     }
 
+    // Cache-invalidation metadata version document validation
+    function isValidMetaVersion(data, docId) {
+      return docId == 'version'
+        && data.keys().hasAll(['updatedAt'])
+        && data.keys().hasOnly([
+          'updatedAt',
+          'factsCkbVersion',
+          'factsCkbFullSyncAt',
+          'factsEnVersion',
+          'factsEnFullSyncAt',
+          'collectionsCkbVersion',
+          'collectionsCkbFullSyncAt',
+          'collectionsEnVersion',
+          'collectionsEnFullSyncAt',
+          'sourcesVersion',
+          'sourcesFullSyncAt'
+        ])
+        && data.updatedAt is number && data.updatedAt > 0
+        && (!('factsCkbVersion' in data) || (data.factsCkbVersion is number && data.factsCkbVersion > 0))
+        && (!('factsCkbFullSyncAt' in data) || (data.factsCkbFullSyncAt is number && data.factsCkbFullSyncAt > 0))
+        && (!('factsEnVersion' in data) || (data.factsEnVersion is number && data.factsEnVersion > 0))
+        && (!('factsEnFullSyncAt' in data) || (data.factsEnFullSyncAt is number && data.factsEnFullSyncAt > 0))
+        && (!('collectionsCkbVersion' in data) || (data.collectionsCkbVersion is number && data.collectionsCkbVersion > 0))
+        && (!('collectionsCkbFullSyncAt' in data) || (data.collectionsCkbFullSyncAt is number && data.collectionsCkbFullSyncAt > 0))
+        && (!('collectionsEnVersion' in data) || (data.collectionsEnVersion is number && data.collectionsEnVersion > 0))
+        && (!('collectionsEnFullSyncAt' in data) || (data.collectionsEnFullSyncAt is number && data.collectionsEnFullSyncAt > 0))
+        && (!('sourcesVersion' in data) || (data.sourcesVersion is number && data.sourcesVersion > 0))
+        && (!('sourcesFullSyncAt' in data) || (data.sourcesFullSyncAt is number && data.sourcesFullSyncAt > 0));
+    }
+
     // Kurdish Sorani Facts collection: Publicly readable, verified admin writes only
     match /facts/{factId} {
       allow read: if true;
@@ -487,6 +517,14 @@ service cloud.firestore {
       allow read: if true;
       allow create, update: if isAdmin() && isValidSource(request.resource.data, sourceId);
       allow delete: if isAdmin() && isValidSourceId(sourceId);
+    }
+
+    // Cache-invalidation Metadata: Public get on exact 'version' doc only (no list), verified admin writes only
+    match /meta/{docId} {
+      allow get: if docId == 'version';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidMetaVersion(request.resource.data, docId);
+      allow delete: if isAdmin() && docId == 'version';
     }
   }
 }

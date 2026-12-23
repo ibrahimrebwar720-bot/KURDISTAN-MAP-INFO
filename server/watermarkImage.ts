@@ -250,9 +250,9 @@ async function loadWebsiteLogoBuffer(): Promise<Buffer | null> {
   if (!cachedLogoBufferPromise) {
     cachedLogoBufferPromise = (async () => {
       const candidates = [
+        path.resolve(process.cwd(), 'public', 'clean-logo-white.svg'),
+        path.resolve(process.cwd(), 'clean-logo-white.svg'),
         path.resolve(process.cwd(), 'public', 'pwa-192x192.png'),
-        path.resolve(process.cwd(), 'public', 'kimlogo.png'),
-        path.resolve(process.cwd(), 'kimlogo.png'),
       ];
       for (const filePath of candidates) {
         try {
@@ -362,15 +362,17 @@ export async function applyWebsiteWatermarkToBuffer(
     const logoTop = boxTop + Math.round((boxHeight - logoSize) * 0.5);
 
     if (logoRaw) {
-      const rx = Math.round(logoSize / 2);
       const logoAlphaMaskSvg = Buffer.from(
         `<svg xmlns="http://www.w3.org/2000/svg" width="${logoSize}" height="${logoSize}">
-          <rect width="${logoSize}" height="${logoSize}" rx="${rx}" ry="${rx}" fill="#ffffff" fill-opacity="0.80" />
+          <rect width="${logoSize}" height="${logoSize}" fill="#ffffff" fill-opacity="0.88" />
         </svg>`
       );
 
-      const translucentLogo = await sharp(logoRaw)
-        .resize(logoSize, logoSize, { fit: 'cover' })
+      const translucentLogo = await sharp(logoRaw, { density: 288 })
+        .resize(logoSize, logoSize, {
+          fit: 'contain',
+          background: { r: 0, g: 0, b: 0, alpha: 0 },
+        })
         .ensureAlpha()
         .composite([{ input: logoAlphaMaskSvg, blend: 'dest-in' }])
         .png()

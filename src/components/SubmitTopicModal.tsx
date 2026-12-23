@@ -1901,11 +1901,36 @@ export const SubmitTopicModal: React.FC<SubmitTopicModalProps> = ({
                             ? '— Whole Province / Optional —'
                             : '— دیارینەکراو / سەنتەری پارێزگا —'}
                         </option>
-                        {provinceDistricts.map((dist) => (
-                          <option key={dist.id} value={dist.id}>
-                            {formatDistrictLabel(dist, language, true)}
-                          </option>
-                        ))}
+                        {provinceDistricts.some((d) => d.kind === 'district') && (
+                          <optgroup label={isEn ? 'Districts (Qaza)' : 'قەزاکان'}>
+                            {provinceDistricts
+                              .filter((d) => d.kind === 'district')
+                              .map((dist) => (
+                                <option key={dist.id} value={dist.id}>
+                                  {formatDistrictLabel(dist, language, true)}
+                                </option>
+                              ))}
+                          </optgroup>
+                        )}
+                        {provinceDistricts.some((d) => d.kind === 'subdistrict') && (
+                          <optgroup label={isEn ? 'Sub-districts (Nahiya)' : 'ناحیەکان'}>
+                            {provinceDistricts
+                              .filter((d) => d.kind === 'subdistrict')
+                              .map((dist) => {
+                                const parentDist = dist.parentDistrictId
+                                  ? getDistrictById(dist.parentDistrictId)
+                                  : undefined;
+                                const label = formatDistrictLabel(dist, language, true);
+                                return (
+                                  <option key={dist.id} value={dist.id}>
+                                    {parentDist
+                                      ? `${label} (${isEn ? parentDist.nameEn : parentDist.name})`
+                                      : label}
+                                  </option>
+                                );
+                              })}
+                          </optgroup>
+                        )}
                       </select>
                     </div>
                   </div>

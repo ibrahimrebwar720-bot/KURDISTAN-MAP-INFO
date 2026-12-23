@@ -8,8 +8,18 @@ import {
   orderBy,
   query,
   setDoc,
+  where,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import {
+  bumpMetaVersion,
+  getCloudMetaVersion,
+  getLocalDatasetSyncState,
+  getMetaFieldsForDataset,
+  INCREMENTAL_SYNC_OVERLAP_MS,
+  resolveDatasetSyncStrategy,
+  setLocalDatasetSyncState,
+} from './firestoreMetaService';
 import type { HistoricalSource, SourceType } from '../types/history';
 
 const SOURCES_COLLECTION = 'sources';
@@ -187,6 +197,69 @@ export function saveCachedSources(sources: HistoricalSource[]): void {
   }
 }
 
+function hasStoredSourcesCache(): boolean {
+  try {
+    return localStorage.getItem(SOURCES_CACHE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Low-read smart sync for bibliography sources (called lazily when Sources view opens).
+ */
+export async function syncCloudSourcesWithCache(): Promise<HistoricalSource[]> {
+  const cached = loadCachedSources();
+  const hasCache = hasStoredSourcesCache();
+
+  try {
+    const meta = await getCloudMetaVersion();
+    const strategy = resolveDatasetSyncStrategy('sources', meta, hasCache);
+    if (strategy === 'skip') {
+      return cached;
+    }
+
+    const localState = getLocalDatasetSyncState('sources');
+    const remoteMeta = getMetaFieldsForDataset(meta, 'sources');
+    const syncTimestamp = Date.now();
+
+    if (strategy === 'incremental') {
+      const since = Math.max(0, localState.lastSyncAt - INCREMENTAL_SYNC_OVERLAP_MS);
+      const q = query(
+        collection(db, SOURCES_COLLECTION),
+        where('updatedAt', '>', since),
+        limit(250)
+      );
+      const snap = await getDocs(q);
+      const map = new Map<string, HistoricalSource>();
+      cached.forEach((s) => map.set(s.id, s));
+      snap.forEach((docSnap) => {
+        const normalized = normalizeSourceRecord({ ...docSnap.data(), id: docSnap.id });
+        if (normalized) map.set(normalized.id, normalized);
+      });
+      const sorted = sortSources(Array.from(map.values()));
+      saveCachedSources(sorted);
+      setLocalDatasetSyncState('sources', {
+        version: Math.max(remoteMeta.version, localState.version),
+        lastSyncAt: syncTimestamp,
+        hasFullCache: true,
+      });
+      return sorted;
+    }
+
+    const sorted = await fetchCloudSources();
+    setLocalDatasetSyncState('sources', {
+      version: remoteMeta.version,
+      lastSyncAt: syncTimestamp,
+      hasFullCache: true,
+    });
+    return sorted;
+  } catch (error) {
+    console.warn('Smart sources sync error, using cached sources:', error);
+    return cached;
+  }
+}
+
 export async function fetchCloudSources(): Promise<HistoricalSource[]> {
   try {
     const q = query(
@@ -228,6 +301,11 @@ export function subscribeToCloudSources(
         });
         const sorted = sortSources(list);
         saveCachedSources(sorted);
+        setLocalDatasetSyncState('sources', {
+          version: getLocalDatasetSyncState('sources').version,
+          lastSyncAt: Date.now(),
+          hasFullCache: true,
+        });
         onUpdate(sorted);
       },
       (error) => {
@@ -321,6 +399,7 @@ export async function saveSourceToCloud(input: SaveSourceInput): Promise<Histori
     exists ? cached.map((s) => (s.id === payload.id ? payload : s)) : [...cached, payload]
   );
   saveCachedSources(next);
+  void bumpMetaVersion('sources', 'upsert');
 
   return payload;
 }
@@ -337,4 +416,5 @@ export async function deleteSourceFromCloud(sourceId: string): Promise<void> {
 
   const next = loadCachedSources().filter((s) => s.id !== cleanId);
   saveCachedSources(next);
+  void bumpMetaVersion('sources', 'delete');
 }

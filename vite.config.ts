@@ -1,17 +1,55 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+function resolveAndBumpAppVersion(command: string): string {
+  const versionFile = path.resolve(import.meta.dirname || '.', 'version.json');
+  let version = { major: 1, minor: 0, patch: 0 };
+  try {
+    const raw = fs.readFileSync(versionFile, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (
+      typeof parsed?.major === 'number' &&
+      typeof parsed?.minor === 'number' &&
+      typeof parsed?.patch === 'number'
+    ) {
+      version = {
+        major: parsed.major,
+        minor: parsed.minor,
+        patch: parsed.patch,
+      };
+    }
+  } catch {
+    // fallback to 1.0.0
+  }
+
+  if (command === 'build') {
+    version.patch += 1;
+    try {
+      fs.writeFileSync(versionFile, JSON.stringify(version, null, 2) + '\n', 'utf-8');
+    } catch {
+      // ignore read-only FS
+    }
+  }
+
+  return `${version.major}.${version.minor}.${version.patch}`;
+}
+
+export default defineConfig(({ command }) => {
+  const appVersion = resolveAndBumpAppVersion(command);
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'icon.svg'],
+        includeAssets: ['clean-logo-white.svg', 'clean-logo-dark.svg', 'favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'icon.svg'],
         manifest: {
           id: '/',
           name: 'kurdistan info map',
@@ -51,7 +89,10 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: [
             'assets/aistudio/**',
-            'kimlogo.png',
+            'google*.html',
+            'sitemap.html',
+            'sitemap.xml',
+            'robots.txt',
             'pwa-512x512.png',
             'pwa-maskable-512x512.png',
             '**/*FactsListAdminModals*',
@@ -62,7 +103,13 @@ export default defineConfig(() => {
             '**/*TelegramBroadcastUnlockModal*',
             '**/*TelegramConnectionModal*',
           ],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/google[a-z0-9]+\.html$/i,
+            /^\/sitemap\.xml$/i,
+            /^\/sitemap\.html$/i,
+            /^\/robots\.txt$/i,
+          ],
           // Online-first runtime caching strategy for Firestore & Maps data
           runtimeCaching: [
             {

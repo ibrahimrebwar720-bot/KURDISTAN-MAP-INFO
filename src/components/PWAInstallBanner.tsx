@@ -4,7 +4,8 @@ import { Download, Share, PlusSquare, X, Shield, Sparkles } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 
-const KURD_MAP_ICON = '/pwa-192x192.png';
+const LOGO_WHITE = '/clean-logo-white.svg';
+const LOGO_DARK = '/clean-logo-dark.svg';
 
 export const PWAInstallBanner: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -46,9 +47,9 @@ export const PWAInstallBanner: React.FC = () => {
           title={isEn ? 'Install KURDISTAN INFO MAP App' : 'دابەزاندنی ئەپی KURDISTAN INFO MAP'}
         >
           <img
-            src={KURD_MAP_ICON}
+            src={isDark ? LOGO_WHITE : LOGO_DARK}
             alt="KURDISTAN INFO MAP"
-            className="w-4 h-4 rounded-[3px] object-cover border border-amber-500/60 group-hover:scale-105 transition-transform shadow-xs"
+            className="h-4 w-auto object-contain shrink-0 group-hover:scale-105 transition-transform"
           />
           <span className={`text-[10px] font-bold tracking-wide ${isDark ? 'text-white' : 'text-slate-900'}`}>
             {isEn ? 'Install App' : 'دابەزاندنی ئەپ'}
@@ -114,16 +115,16 @@ export const PWAInstallBanner: React.FC = () => {
               {/* App Icon */}
               <div className="absolute -bottom-2 start-4 flex items-end gap-3 z-10">
                 <div
-                  className={`relative w-16 h-16 sm:w-18 sm:h-18 rounded-[4px] overflow-hidden border-2 bg-black shrink-0 ${
+                  className={`relative w-16 h-16 sm:w-18 sm:h-18 rounded-[4px] overflow-hidden border-2 shrink-0 flex items-center justify-center p-1.5 ${
                     isDark
-                      ? 'border-amber-400 shadow-[0_8px_25px_rgba(0,0,0,0.9),0_0_20px_rgba(245,158,11,0.4)]'
-                      : 'border-amber-700 shadow-lg'
+                      ? 'bg-[#0b0f1c] border-amber-400 shadow-[0_8px_25px_rgba(0,0,0,0.9),0_0_20px_rgba(245,158,11,0.4)]'
+                      : 'bg-[#faf7ef] border-amber-700 shadow-lg'
                   }`}
                 >
                   <img
-                    src={KURD_MAP_ICON}
+                    src={isDark ? LOGO_WHITE : LOGO_DARK}
                     alt="KURDISTAN INFO MAP"
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-contain"
                   />
                 </div>
                 <div className="pb-3 text-start">

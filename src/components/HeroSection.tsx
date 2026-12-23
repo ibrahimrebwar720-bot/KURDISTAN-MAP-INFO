@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Camera, SlidersHorizontal } from 'lucide-react';
+import { SlidersHorizontal } from 'lucide-react';
 import { FactItem } from '../data/kurdishHistoryData';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
+import { getFormattedAppVersion } from '../utils/appVersion';
 
 // Automatically pick up local user-provided hero background images if present in src/assets/images/hero/
 const localHeroImageModules = import.meta.glob('../assets/images/hero/*.{jpg,jpeg,png,webp,avif}', {
@@ -32,14 +33,10 @@ interface Props {
   onOpenSources?: () => void;
   onSelectFactFromHero?: (fact: FactItem) => void;
   onSearchToDirectory?: (query: string) => void;
-  cameraMouseEnabled?: boolean;
-  onToggleCameraMouse?: () => void;
 }
 
 const HeroSectionInner: React.FC<Props> = ({
   onOpenSettings,
-  cameraMouseEnabled = false,
-  onToggleCameraMouse,
 }) => {
   const { colorMode } = useTheme();
   const { language, isEn, dir, setLanguage } = useLanguage();
@@ -252,47 +249,6 @@ const HeroSectionInner: React.FC<Props> = ({
               </button>
             </div>
 
-            {onToggleCameraMouse && (
-              <button
-                type="button"
-                onClick={onToggleCameraMouse}
-                aria-pressed={cameraMouseEnabled}
-                className={`clear-glass-pill h-9 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/75 ${
-                  cameraMouseEnabled
-                    ? useDarkSurface
-                      ? 'bg-amber-400 text-slate-950'
-                      : 'bg-amber-700 text-white preserve-contrast'
-                    : useDarkSurface
-                    ? 'preserve-contrast text-white hover:bg-white/15'
-                    : 'text-slate-800 hover:text-slate-950'
-                }`}
-                title={
-                  isEn
-                    ? 'Camera Mouse (control cursor with your finger)'
-                    : 'ماوس کامێرا (کۆنترۆڵکردنی ماوس بە پەنجە)'
-                }
-              >
-                <Camera
-                  className={`w-4 h-4 shrink-0 ${
-                    cameraMouseEnabled
-                      ? 'text-current'
-                      : useDarkSurface
-                      ? 'text-amber-300'
-                      : 'text-amber-700'
-                  }`}
-                />
-                <span>
-                  {isEn
-                    ? cameraMouseEnabled
-                      ? 'Cam ON'
-                      : 'Camera Mouse'
-                    : cameraMouseEnabled
-                    ? 'ماوس کامێرا ON'
-                    : 'ماوس کامێرا'}
-                </span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={onOpenSettings}
@@ -320,12 +276,16 @@ const HeroSectionInner: React.FC<Props> = ({
             {/* Focal Masthead */}
             <div className="flex flex-col items-center">
               <img
-                src="/pwa-192x192.png"
+                src={useDarkSurface ? '/clean-logo-white.svg' : '/clean-logo-dark.svg'}
                 alt="Kurdistan Info Map"
-                width={192}
-                height={188}
+                width={240}
+                height={201}
                 decoding="async"
-                className="w-24 h-24 sm:w-32 sm:h-32 md:w-36 md:h-36 rounded-2xl sm:rounded-3xl object-contain mb-4 drop-shadow-[0_8px_28px_rgba(245,158,11,0.38)]"
+                className={`w-28 h-24 sm:w-36 sm:h-32 md:w-44 md:h-36 object-contain mb-4 ${
+                  useDarkSurface
+                    ? 'drop-shadow-[0_6px_22px_rgba(217,170,54,0.32)]'
+                    : 'drop-shadow-[0_4px_14px_rgba(41,40,33,0.12)]'
+                }`}
               />
               <h1
                 dir="ltr"
@@ -381,6 +341,15 @@ const HeroSectionInner: React.FC<Props> = ({
                     : 'ئێمە لە تێلیگرام . نوێترین بابەتت پێ دەگات'}
                 </span>
               </a>
+
+              <span
+                dir="ltr"
+                className={`mt-3 text-[10px] font-extralight tracking-[0.16em] tabular-nums select-none pointer-events-none ${
+                  useDarkSurface ? 'text-white/40' : 'text-slate-900/40'
+                }`}
+              >
+                v{getFormattedAppVersion(language)}
+              </span>
             </div>
           </div>
         </div>

@@ -17,12 +17,13 @@ import {
   Bot,
   BarChart3,
   Library,
-  Camera,
+  Wand2,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { THEME_LIST } from '../types/theme';
 import { formatDigits } from '../utils/yearUtils';
+import { getFormattedAppVersion } from '../utils/appVersion';
 
 interface Props {
   isOpen: boolean;
@@ -44,12 +45,11 @@ interface Props {
   onOpenTelegramConnection?: () => void;
   onOpenUserAnalytics?: () => void;
   onOpenManageSources?: () => void;
+  onOpenSmartTranslator?: () => void;
   sourcesCount?: number;
   pendingSubmissionsCount?: number;
   factsCount: number;
   onOpenHero?: () => void;
-  cameraMouseEnabled?: boolean;
-  onToggleCameraMouse?: () => void;
 }
 
 export const AppSettingsModal: React.FC<Props> = ({
@@ -69,12 +69,11 @@ export const AppSettingsModal: React.FC<Props> = ({
   onOpenTelegramConnection,
   onOpenUserAnalytics,
   onOpenManageSources,
+  onOpenSmartTranslator,
   sourcesCount,
   pendingSubmissionsCount,
   factsCount,
   onOpenHero,
-  cameraMouseEnabled = false,
-  onToggleCameraMouse,
 }) => {
   const { theme, themeId, setTheme, colorMode, setColorMode } = useTheme();
   const { language, isEn, dir, setLanguage } = useLanguage();
@@ -141,11 +140,15 @@ export const AppSettingsModal: React.FC<Props> = ({
                 onClose();
                 onOpenHero?.();
               }}
-              className="w-8 h-8 rounded-xl p-1 bg-amber-500/15 hover:bg-amber-500/25 flex items-center justify-center border border-amber-500/30 overflow-hidden shadow-xs cursor-pointer transition-transform hover:scale-105 active:scale-95 shrink-0"
+              className={`w-9 h-9 rounded-xl p-1 flex items-center justify-center overflow-hidden cursor-pointer transition-transform hover:scale-105 active:scale-95 shrink-0 ${
+                colorMode === 'light'
+                  ? 'bg-amber-500/10 hover:bg-amber-500/20 border border-amber-600/25'
+                  : 'bg-amber-500/10 hover:bg-amber-500/20 border border-[#D9AA36]/30'
+              }`}
               title={isEn ? 'Back to Home Page' : 'گەڕانەوە بۆ پەڕەی سەرەکی'}
             >
               <img
-                src="/pwa-192x192.png"
+                src={colorMode === 'light' ? '/clean-logo-dark.svg' : '/clean-logo-white.svg'}
                 alt="Logo"
                 className="w-full h-full object-contain"
               />
@@ -356,48 +359,31 @@ export const AppSettingsModal: React.FC<Props> = ({
                 : 'یەک پۆینت'}
             </span>
           </button>
-
-          {onToggleCameraMouse && (
-            <button
-              type="button"
-              onClick={() => {
-                onToggleCameraMouse();
-                onClose();
-              }}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition-colors cursor-pointer border ${
-                cameraMouseEnabled
-                  ? 'bg-amber-500/15 border-amber-500/45 text-amber-950 dark:text-amber-200'
-                  : 'bg-black/5 dark:bg-white/[0.04] hover:bg-black/10 dark:hover:bg-white/[0.08] border-black/5 dark:border-white/10'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <Camera className="w-4 h-4 text-amber-700 dark:text-amber-400" />
-                <div className="text-start">
-                  <span className="block font-bold">
-                    {isEn ? 'Camera Mouse (Hand Pointer)' : 'ماوس کامێرا (کۆنترۆڵ بە پەنجە)'}
-                  </span>
-                  <span className="block text-[10px] text-slate-600 dark:text-slate-400">
-                    {isEn
-                      ? 'Starts at center · Pinch two fingers to click'
-                      : 'لە ناوەڕاست دەست پێدەکات · دوو پەنجە پێکەوە بنێ بۆ کلیک'}
-                  </span>
-                </div>
-              </div>
-              <span
-                className={`text-[11px] px-2.5 py-0.5 rounded-lg font-extrabold shrink-0 ${
-                  cameraMouseEnabled
-                    ? 'bg-amber-400 text-slate-950'
-                    : 'bg-slate-200 dark:bg-white/10 text-slate-800 dark:text-slate-200'
-                }`}
-              >
-                {cameraMouseEnabled ? 'ON' : 'OFF'}
-              </span>
-            </button>
-          )}
         </div>
 
         {/* 6. Admin Controls */}
         <div className="pt-2 border-t border-black/10 dark:border-white/10">
+          {isAdmin && onOpenSmartTranslator && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenSmartTranslator();
+              }}
+              className="w-full mb-2 py-2.5 px-3 rounded-xl text-xs font-extrabold bg-gradient-to-r from-amber-500/20 via-indigo-500/20 to-violet-500/20 hover:from-amber-500/30 hover:via-indigo-500/30 hover:to-violet-500/30 text-amber-950 dark:text-amber-200 border border-amber-500/50 dark:border-amber-400/45 flex items-center justify-between transition-all cursor-pointer shadow-sm active:scale-98"
+            >
+              <div className="flex items-center gap-2">
+                <Wand2 className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                <span>
+                  {isEn ? 'Smart Translator (AI)' : 'بەشی وەرگێڕی زیرەک'}
+                </span>
+              </div>
+              <span className="text-[10px] px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-black">
+                {isEn ? '1–20 Img' : '١–٢٠ وێنە'}
+              </span>
+            </button>
+          )}
+
           {isAdmin && onOpenSubmittedPhotos && (
             <button
               type="button"
@@ -579,6 +565,15 @@ export const AppSettingsModal: React.FC<Props> = ({
               </span>
             )}
           </button>
+
+          <p
+            dir="ltr"
+            className={`pt-2.5 text-center text-[10px] font-extralight tracking-[0.16em] tabular-nums select-none pointer-events-none ${
+              colorMode === 'light' ? 'text-slate-900/35' : 'text-white/35'
+            }`}
+          >
+            v{getFormattedAppVersion(language)}
+          </p>
         </div>
       </div>
     </div>

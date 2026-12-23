@@ -27,6 +27,28 @@ function getCollectionsStorageKey(lang: AppLanguage = 'ckb'): string {
   return lang === 'en' ? STORAGE_KEYS.COLLECTIONS_EN : STORAGE_KEYS.COLLECTIONS;
 }
 
+export function hasStoredFactsCache(lang: AppLanguage = 'ckb'): boolean {
+  try {
+    const raw = localStorage.getItem(getFactsStorageKey(lang));
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function hasStoredCollectionsCache(lang: AppLanguage = 'ckb'): boolean {
+  try {
+    const raw = localStorage.getItem(getCollectionsStorageKey(lang));
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 // Helper: infer initial collection for default facts
 export function inferCollectionForFact(fact: FactItem): string {
   if (fact.collectionId) return fact.collectionId;
@@ -340,43 +362,49 @@ function sanitizeFactForLocalStorage(fact: FactItem): FactItem {
 
 const deferredSaveTimers = new Map<string, number>();
 
-function writeStoredFactsNow(facts: FactItem[], key: string): void {
+function getOtherLanguage(lang: AppLanguage): AppLanguage {
+  return lang === 'en' ? 'ckb' : 'en';
+}
+
+function getOtherSyncStateKey(lang: AppLanguage): string {
+  return lang === 'en'
+    ? 'kurdish_history_sync_state_v1_factsCkb'
+    : 'kurdish_history_sync_state_v1_factsEn';
+}
+
+function writeStoredFactsNow(facts: FactItem[], lang: AppLanguage): boolean {
+  const key = getFactsStorageKey(lang);
+  if (facts.length === 0) {
+    return false;
+  }
+
+  let serialized: string;
   try {
-    const safeFacts = facts.map(sanitizeFactForLocalStorage);
-    localStorage.setItem(key, JSON.stringify(safeFacts));
+    serialized = JSON.stringify(facts.map(sanitizeFactForLocalStorage));
   } catch {
+    return false;
+  }
+
+  try {
+    localStorage.setItem(key, serialized);
+    return true;
+  } catch {
+    // Combined ckb (~2.4MB) + en (~2.4MB) can exceed the 5MB localStorage quota.
+    // Evict the inactive language's localStorage copy (it stays cached in Firestore IndexedDB)
+    // and retry saving the active language with full fidelity.
     try {
-      const compactFacts = facts.map((f) => ({
-        id: f.id,
-        num: f.num,
-        name: f.name,
-        lat: f.lat,
-        lng: f.lng,
-        category: f.category,
-        tag: f.tag,
-        collectionId: f.collectionId,
-        startYear: f.startYear,
-        endYear: f.endYear,
-        year: f.year,
-        century: f.century,
-        centuryNumber: f.centuryNumber,
-        desc: (f.desc || '').slice(0, 160),
-        region: f.region,
-        provinceId: f.provinceId,
-        districtId: f.districtId,
-        district: f.district,
-        parentFactId: f.parentFactId,
-        relatedFactIds: f.relatedFactIds,
-        imageUrl: f.imageUrl,
-        imageCaption: f.imageCaption,
-      }));
-      localStorage.setItem(key, JSON.stringify(compactFacts));
+      const otherLang = getOtherLanguage(lang);
+      localStorage.removeItem(getFactsStorageKey(otherLang));
+      localStorage.removeItem(getOtherSyncStateKey(lang));
+      localStorage.setItem(key, serialized);
+      return true;
     } catch {
       try {
         localStorage.removeItem(key);
       } catch {
         // ignore
       }
+      return false;
     }
   }
 }
@@ -385,7 +413,7 @@ export function saveStoredFacts(
   facts: FactItem[],
   lang: AppLanguage = 'ckb',
   options?: { defer?: boolean }
-): void {
+): boolean {
   const key = getFactsStorageKey(lang);
   if (!options?.defer || typeof window === 'undefined') {
     const pendingId = deferredSaveTimers.get(key);
@@ -393,8 +421,7 @@ export function saveStoredFacts(
       window.clearTimeout(pendingId);
       deferredSaveTimers.delete(key);
     }
-    writeStoredFactsNow(facts, key);
-    return;
+    return writeStoredFactsNow(facts, lang);
   }
 
   const prevTimer = deferredSaveTimers.get(key);
@@ -407,14 +434,17 @@ export function saveStoredFacts(
     const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
       .requestIdleCallback;
     if (typeof ric === 'function') {
-      ric(() => writeStoredFactsNow(facts, key), { timeout: 1200 });
+      ric(() => {
+        writeStoredFactsNow(facts, lang);
+      }, { timeout: 1200 });
     } else {
-      writeStoredFactsNow(facts, key);
+      writeStoredFactsNow(facts, lang);
     }
   };
 
   const timerId = window.setTimeout(scheduleWrite, 120);
   deferredSaveTimers.set(key, timerId);
+  return facts.length > 0;
 }
 
 export function saveSingleFact(fact: FactItem, lang: AppLanguage = 'ckb'): FactItem[] {

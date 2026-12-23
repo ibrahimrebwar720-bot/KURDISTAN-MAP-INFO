@@ -594,6 +594,58 @@
         }
       },
       "required": ["id", "title", "type", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "MetaVersion": {
+      "title": "MetaVersion",
+      "description": "Lightweight version timestamps for public dataset cache invalidation to minimize Firestore collection reads",
+      "type": "object",
+      "properties": {
+        "updatedAt": {
+          "type": "number",
+          "description": "Most recent metadata version update epoch timestamp"
+        },
+        "factsCkbVersion": {
+          "type": "number",
+          "description": "Version timestamp incremented when Kurdish facts are added or updated"
+        },
+        "factsCkbFullSyncAt": {
+          "type": "number",
+          "description": "Timestamp requiring full Kurdish facts refresh (e.g. after deletion)"
+        },
+        "factsEnVersion": {
+          "type": "number",
+          "description": "Version timestamp incremented when English facts are added or updated"
+        },
+        "factsEnFullSyncAt": {
+          "type": "number",
+          "description": "Timestamp requiring full English facts refresh (e.g. after deletion)"
+        },
+        "collectionsCkbVersion": {
+          "type": "number",
+          "description": "Version timestamp incremented when Kurdish collections change"
+        },
+        "collectionsCkbFullSyncAt": {
+          "type": "number",
+          "description": "Timestamp requiring full Kurdish collections refresh (e.g. after deletion)"
+        },
+        "collectionsEnVersion": {
+          "type": "number",
+          "description": "Version timestamp incremented when English collections change"
+        },
+        "collectionsEnFullSyncAt": {
+          "type": "number",
+          "description": "Timestamp requiring full English collections refresh (e.g. after deletion)"
+        },
+        "sourcesVersion": {
+          "type": "number",
+          "description": "Version timestamp incremented when bibliography sources change"
+        },
+        "sourcesFullSyncAt": {
+          "type": "number",
+          "description": "Timestamp requiring full bibliography sources refresh (e.g. after deletion)"
+        }
+      },
+      "required": ["updatedAt"]
     }
   },
   "firestore": {
@@ -628,6 +680,10 @@
     "/sources/{sourceId}": {
       "schema": "Source",
       "description": "Historical bibliography sources publicly readable and writable only by verified admin"
+    },
+    "/meta/{docId}": {
+      "schema": "MetaVersion",
+      "description": "Lightweight public cache-version metadata readable by exact document ID and writable only by verified admin"
     }
   }
 }

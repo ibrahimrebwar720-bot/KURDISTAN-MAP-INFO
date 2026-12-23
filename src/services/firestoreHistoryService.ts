@@ -6,7 +6,10 @@ import {
   deleteDoc,
   deleteField,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
+  query,
+  where,
 } from 'firebase/firestore';
 import { auth, db, isVerifiedAdminUser } from './firebase';
 import { ALL_FACTS, FactItem } from '../data/kurdishHistoryData';
@@ -18,11 +21,23 @@ import {
   saveStoredFacts,
   loadStoredCollections,
   saveStoredCollections,
+  hasStoredFactsCache,
+  hasStoredCollectionsCache,
   sanitizeFact,
   isCityFact,
   loadStoredSubmissions,
   saveStoredSubmissions,
 } from './historyStorageService';
+import {
+  bumpMetaVersion,
+  getCloudMetaVersion,
+  getLocalDatasetSyncState,
+  getMetaFieldsForDataset,
+  INCREMENTAL_SYNC_OVERLAP_MS,
+  resolveDatasetSyncStrategy,
+  setLocalDatasetSyncState,
+  type SyncDatasetKey,
+} from './firestoreMetaService';
 import { resolveImageUrl } from '../utils/imageUtils';
 import type { AppLanguage } from '../context/LanguageContext';
 
@@ -34,6 +49,14 @@ function getFactsCollectionName(lang: AppLanguage = 'ckb'): string {
 
 function getCollectionsCollectionName(lang: AppLanguage = 'ckb'): string {
   return lang === 'en' ? 'collections_en' : 'collections';
+}
+
+function getFactsMetaKey(lang: AppLanguage = 'ckb'): SyncDatasetKey {
+  return lang === 'en' ? 'factsEn' : 'factsCkb';
+}
+
+function getCollectionsMetaKey(lang: AppLanguage = 'ckb'): SyncDatasetKey {
+  return lang === 'en' ? 'collectionsEn' : 'collectionsCkb';
 }
 
 // Helper: Merge Firestore facts with ALL_FACTS baseline (Kurdish mode ONLY)
@@ -260,6 +283,141 @@ function computeFactsFingerprint(list: FactItem[]): string {
   return `${list.length}:${hash >>> 0}`;
 }
 
+/**
+ * Low-read smart sync for public visitors:
+ * Checks the single shared /meta/version document (throttled to 1 read / 10 min).
+ * - Unchanged version -> 0 collection reads (instant from localStorage).
+ * - Upsert since last visit -> incremental query (where('updatedAt', '>', lastSyncAt - 10s)).
+ * - Cold cache / deletion / no meta doc older than 24h -> one-time full getDocs (no live listener).
+ */
+export async function syncCloudFactsWithCache(lang: AppLanguage = 'ckb'): Promise<FactItem[]> {
+  const cachedFacts = loadStoredFacts(lang);
+  const metaKey = getFactsMetaKey(lang);
+  const hasCache = hasStoredFactsCache(lang) && cachedFacts.length > 0;
+
+  try {
+    const meta = await getCloudMetaVersion();
+    const strategy = resolveDatasetSyncStrategy(metaKey, meta, hasCache);
+    if (strategy === 'skip' && cachedFacts.length > 0) {
+      return cachedFacts;
+    }
+
+    const colName = getFactsCollectionName(lang);
+    const colRef = collection(db, colName);
+    const localState = getLocalDatasetSyncState(metaKey);
+    const remoteMeta = getMetaFieldsForDataset(meta, metaKey);
+    const syncTimestamp = Date.now();
+
+    if (strategy === 'incremental' && cachedFacts.length > 0) {
+      const since = Math.max(0, localState.lastSyncAt - INCREMENTAL_SYNC_OVERLAP_MS);
+      const q = query(colRef, where('updatedAt', '>', since));
+      let snap;
+      try {
+        snap = await getDocsFromServer(q);
+      } catch {
+        snap = await getDocs(q);
+      }
+      const deltaFacts: FactItem[] = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data && typeof data.id === 'number') {
+          const item = data as FactItem;
+          if (lang === 'en' || !isCityFact(item)) {
+            deltaFacts.push(sanitizeFact(item, lang));
+          }
+        }
+      });
+
+      const mergedMap = new Map<number, FactItem>();
+      cachedFacts.forEach((f) => mergedMap.set(f.id, f));
+      deltaFacts.forEach((f) => mergedMap.set(f.id, f));
+      const merged =
+        lang === 'en'
+          ? Array.from(mergedMap.values()).sort((a, b) => (a.num || a.id) - (b.num || b.id))
+          : Array.from(mergedMap.values());
+
+      if (merged.length > 0) {
+        const saved = saveStoredFacts(merged, lang, { defer: false });
+        if (saved) {
+          setLocalDatasetSyncState(metaKey, {
+            version: Math.max(remoteMeta.version, localState.version),
+            lastSyncAt: syncTimestamp,
+            hasFullCache: true,
+          });
+        }
+      }
+      lastSnapshotFingerprintByLang.set(lang, computeFactsFingerprint(merged));
+      return merged;
+    }
+
+    // Full one-time fetch: hit server directly so cold/invalidated syncs never return an empty IndexedDB snapshot
+    let snap;
+    try {
+      snap = await getDocsFromServer(colRef);
+    } catch {
+      snap = await getDocs(colRef);
+    }
+    const cloudList: FactItem[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      if (data && typeof data.id === 'number') {
+        const item = data as FactItem;
+        if (lang === 'en' || !isCityFact(item)) {
+          cloudList.push(sanitizeFact(item, lang));
+        }
+      }
+    });
+
+    const finalFacts =
+      lang === 'en'
+        ? mergeEnglishFactsWithCloud(cloudList)
+        : mergeFactsWithCloud(cloudList);
+
+    if (finalFacts.length > 0) {
+      const saved = saveStoredFacts(finalFacts, lang, { defer: false });
+      if (saved) {
+        setLocalDatasetSyncState(metaKey, {
+          version: remoteMeta.version,
+          lastSyncAt: syncTimestamp,
+          hasFullCache: true,
+        });
+      }
+      lastSnapshotFingerprintByLang.set(lang, computeFactsFingerprint(finalFacts));
+      return finalFacts;
+    }
+
+    // Avoid overwriting existing cached facts or marking an empty fetch as a valid full cache
+    return cachedFacts;
+  } catch (err) {
+    console.warn(`Smart facts sync error (${lang}), using cached facts:`, err);
+    if (cachedFacts.length > 0) {
+      return cachedFacts;
+    }
+    // Last-resort fallback to Firestore local persistent cache (IndexedDB)
+    try {
+      const localSnap = await getDocs(collection(db, getFactsCollectionName(lang)));
+      const localList: FactItem[] = [];
+      localSnap.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data && typeof data.id === 'number') {
+          const item = data as FactItem;
+          if (lang === 'en' || !isCityFact(item)) {
+            localList.push(sanitizeFact(item, lang));
+          }
+        }
+      });
+      if (localList.length > 0) {
+        return lang === 'en'
+          ? mergeEnglishFactsWithCloud(localList)
+          : mergeFactsWithCloud(localList);
+      }
+    } catch {
+      // ignore fallback error
+    }
+    return cachedFacts;
+  }
+}
+
 const lastSnapshotFingerprintByLang = new Map<AppLanguage, string>();
 
 export function subscribeToCloudFacts(
@@ -300,6 +458,11 @@ export function subscribeToCloudFacts(
           saveStoredFacts(finalFacts, lang, { defer: true });
           onUpdate(finalFacts);
         }
+        setLocalDatasetSyncState(getFactsMetaKey(lang), {
+          version: getLocalDatasetSyncState(getFactsMetaKey(lang)).version,
+          lastSyncAt: Date.now(),
+          hasFullCache: true,
+        });
       },
       (error) => {
         console.warn(`Realtime facts sync error (${lang}), using cached facts:`, error);
@@ -433,6 +596,7 @@ export async function saveFactToCloud(fact: FactItem, lang: AppLanguage = 'ckb')
     ? local.map((f) => (f.id === sanitized.id ? sanitized : f))
     : [sanitized, ...local];
   saveStoredFacts(updated, lang);
+  void bumpMetaVersion(getFactsMetaKey(lang), 'upsert');
 }
 
 /**
@@ -451,6 +615,7 @@ export async function deleteFactFromCloud(factId: number, lang: AppLanguage = 'c
   const local = loadStoredFacts(lang);
   const updated = local.filter((f) => f.id !== factId);
   saveStoredFacts(updated, lang);
+  void bumpMetaVersion(getFactsMetaKey(lang), 'delete');
 }
 
 /**
@@ -499,6 +664,7 @@ export async function saveNotesToCloud(
     f.id === factId ? { ...f, additionalNotes: trimmedNotes ? notes : undefined } : f
   );
   saveStoredFacts(updated, lang);
+  void bumpMetaVersion(getFactsMetaKey(lang), 'upsert');
 }
 
 /**
@@ -563,6 +729,7 @@ export async function updateFactRelationsInCloud(
     return f;
   });
   saveStoredFacts(updated, lang);
+  void bumpMetaVersion(getFactsMetaKey(lang), 'upsert');
 }
 
 /**
@@ -614,6 +781,7 @@ export async function updateFactLocationInCloud(
           otherLang
         );
       }
+      void bumpMetaVersion(getFactsMetaKey(otherLang), 'upsert');
     }
   } catch (err) {
     console.warn(`Failed to sync dispersed coordinates to ${otherColName}/${fact.id}:`, err);
@@ -623,7 +791,78 @@ export async function updateFactLocationInCloud(
 }
 
 /**
- * Real-time subscription to cloud collections (strictly separated per language)
+ * Low-read smart sync for public collections (uses shared /meta/version check).
+ */
+export async function syncCloudCollectionsWithCache(
+  lang: AppLanguage = 'ckb'
+): Promise<CollectionItem[]> {
+  const cachedCols = loadStoredCollections(lang);
+  const metaKey = getCollectionsMetaKey(lang);
+  const hasCache = hasStoredCollectionsCache(lang) && cachedCols.length > 0;
+
+  try {
+    const meta = await getCloudMetaVersion();
+    const strategy = resolveDatasetSyncStrategy(metaKey, meta, hasCache);
+    if (strategy === 'skip' && hasCache) {
+      return cachedCols;
+    }
+
+    const colRef = collection(db, getCollectionsCollectionName(lang));
+    const localState = getLocalDatasetSyncState(metaKey);
+    const remoteMeta = getMetaFieldsForDataset(meta, metaKey);
+    const syncTimestamp = Date.now();
+
+    if (strategy === 'incremental' && hasCache) {
+      const since = Math.max(0, localState.lastSyncAt - INCREMENTAL_SYNC_OVERLAP_MS);
+      const snap = await getDocs(query(colRef, where('updatedAt', '>', since)));
+      const deltaCols: CollectionItem[] = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data && typeof data.id === 'string') {
+          deltaCols.push(data as CollectionItem);
+        }
+      });
+
+      const mergedMap = new Map<string, CollectionItem>();
+      cachedCols.forEach((c) => mergedMap.set(c.id, c));
+      deltaCols.forEach((c) => mergedMap.set(c.id, c));
+      const merged = Array.from(mergedMap.values());
+      saveStoredCollections(merged, lang);
+      setLocalDatasetSyncState(metaKey, {
+        version: Math.max(remoteMeta.version, localState.version),
+        lastSyncAt: syncTimestamp,
+        hasFullCache: true,
+      });
+      return merged;
+    }
+
+    const snap = await getDocs(colRef);
+    const cloudList: CollectionItem[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      if (data && typeof data.id === 'string') {
+        cloudList.push(data as CollectionItem);
+      }
+    });
+
+    const merged = mergeCollectionsWithCloud(cloudList, lang);
+    saveStoredCollections(merged, lang);
+    if (merged.length > 0) {
+      setLocalDatasetSyncState(metaKey, {
+        version: remoteMeta.version,
+        lastSyncAt: syncTimestamp,
+        hasFullCache: true,
+      });
+    }
+    return merged;
+  } catch (err) {
+    console.warn(`Smart collections sync error (${lang}), using cached:`, err);
+    return cachedCols;
+  }
+}
+
+/**
+ * Real-time subscription to cloud collections (strictly separated per language, used for Admin live view)
  */
 export function subscribeToCloudCollections(
   onUpdate: (collections: CollectionItem[]) => void,
@@ -644,6 +883,11 @@ export function subscribeToCloudCollections(
 
         const merged = mergeCollectionsWithCloud(cloudList, lang);
         saveStoredCollections(merged, lang);
+        setLocalDatasetSyncState(getCollectionsMetaKey(lang), {
+          version: getLocalDatasetSyncState(getCollectionsMetaKey(lang)).version,
+          lastSyncAt: Date.now(),
+          hasFullCache: true,
+        });
         onUpdate(merged);
       },
       (error) => {
@@ -685,6 +929,7 @@ export async function saveCollectionToCloud(
     ? local.map((c) => (c.id === collectionItem.id ? collectionItem : c))
     : [...local, collectionItem];
   saveStoredCollections(updated, lang);
+  void bumpMetaVersion(getCollectionsMetaKey(lang), 'upsert');
 }
 
 /**
@@ -700,6 +945,7 @@ export async function deleteCollectionFromCloud(
   const local = loadStoredCollections(lang);
   const updated = local.filter((c) => c.id !== collectionId);
   saveStoredCollections(updated, lang);
+  void bumpMetaVersion(getCollectionsMetaKey(lang), 'delete');
 }
 
 /**

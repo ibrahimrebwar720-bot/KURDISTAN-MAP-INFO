@@ -1,4 +1,6 @@
 User-agent: *
 Allow: /
+Allow: /sitemap.xml
+Allow: /sitemap.html
 
-Sitemap: /sitemap.xml
+Sitemap: https://kurdistan-info-map.ai.studio/sitemap.xml

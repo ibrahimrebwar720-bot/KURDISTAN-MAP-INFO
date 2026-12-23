@@ -34,6 +34,12 @@ import {
   normalizeMegaId,
   normalizeMegaKey,
 } from './server/megaImage.ts';
+import {
+  buildSitemapHtml,
+  buildSitemapXml,
+  SITEMAP_BASE_URL,
+} from './server/sitemap.ts';
+import { runSmartFactExtraction } from './server/smartTranslator.ts';
 
 const ADMIN_EMAIL = 'ibrahimrebwar88@gmail.com';
 
@@ -71,21 +77,129 @@ const PORT = Number(parseCliArg('--port')) || Number(process.env.PORT) || 3000;
 const HOST = parseCliArg('--host') || process.env.HOST || '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
 
-function createGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
+interface GeminiKeyEntry {
+  label: string;
+  key: string;
+}
+
+const GEMINI_KEY_ENV_NAMES = [
+  'GEMINI_API_KEY_1',
+  'GEMINI_API_KEY_2',
+  'GEMINI_API_KEY_3',
+  'GEMINI_API_KEY_4',
+  'GEMINI_API_KEY',
+] as const;
+
+let nextGeminiKeyCursor = 0;
+const geminiKeyCooldownUntil = new Map<string, number>();
+
+function getConfiguredGeminiKeys(): GeminiKeyEntry[] {
+  const seen = new Set<string>();
+  const entries: GeminiKeyEntry[] = [];
+  for (const label of GEMINI_KEY_ENV_NAMES) {
+    const raw = (process.env[label] || '').trim();
+    if (!raw || raw === 'MY_GEMINI_API_KEY' || seen.has(raw)) continue;
+    seen.add(raw);
+    entries.push({ label, key: raw });
   }
+  return entries;
+}
+
+function createGeminiClientForKey(apiKey: string, timeoutMs: number): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 20000,
+      timeout: timeoutMs,
       retryOptions: { attempts: 1 },
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+}
+
+async function runWithGeminiKeyPool<T>(
+  timeoutMs: number,
+  runner: (ai: GoogleGenAI, keyLabel: string) => Promise<T>
+): Promise<T> {
+  const keys = getConfiguredGeminiKeys();
+  if (keys.length === 0) {
+    throw Object.assign(new Error('GEMINI_API_KEY is not configured on the server.'), {
+      status: 503,
+      code: 'MISSING_HOST_API_KEY',
+    });
+  }
+
+  const now = Date.now();
+  const startIdx = nextGeminiKeyCursor % keys.length;
+  nextGeminiKeyCursor = (nextGeminiKeyCursor + 1) % keys.length;
+
+  const ordered: GeminiKeyEntry[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    ordered.push(keys[(startIdx + i) % keys.length]);
+  }
+
+  const ready = ordered.filter((k) => (geminiKeyCooldownUntil.get(k.label) || 0) <= now);
+  const candidates =
+    ready.length > 0
+      ? ready
+      : [...ordered].sort(
+          (a, b) => (geminiKeyCooldownUntil.get(a.label) || 0) - (geminiKeyCooldownUntil.get(b.label) || 0)
+        );
+
+  let lastError: unknown;
+  let quotaError: unknown;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const entry = candidates[i];
+    const ai = createGeminiClientForKey(entry.key, timeoutMs);
+    try {
+      const result = await runner(ai, entry.label);
+      geminiKeyCooldownUntil.delete(entry.label);
+      return result;
+    } catch (err) {
+      lastError = err;
+      const statusProp =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: unknown }).status)
+          : NaN;
+      // Do not retry other keys on deterministic input validation errors
+      if (statusProp === 400 || statusProp === 422) {
+        throw err;
+      }
+
+      const parsedErr = parseGeminiApiError(err);
+      const isRetryableAcrossKeys =
+        parsedErr.code === 'QUOTA_EXHAUSTED' ||
+        parsedErr.code === 'MODEL_UNAVAILABLE' ||
+        parsedErr.code === 'AUTH_ERROR';
+
+      if (!isRetryableAcrossKeys) {
+        throw err;
+      }
+
+      if (parsedErr.code === 'QUOTA_EXHAUSTED') {
+        if (!quotaError) quotaError = err;
+        const cooldownMs = Math.max(
+          60_000,
+          parsedErr.retryAfterSeconds ? parsedErr.retryAfterSeconds * 1000 : 60_000
+        );
+        geminiKeyCooldownUntil.set(entry.label, Date.now() + cooldownMs);
+      } else if (parsedErr.code === 'AUTH_ERROR') {
+        geminiKeyCooldownUntil.set(entry.label, Date.now() + 5 * 60_000);
+      } else {
+        geminiKeyCooldownUntil.set(entry.label, Date.now() + 15_000);
+      }
+
+      if (i < candidates.length - 1) {
+        console.warn(
+          `Gemini secret "${entry.label}" failed (${parsedErr.code}). Switching to next configured secret "${candidates[i + 1].label}"...`
+        );
+      }
+    }
+  }
+
+  throw quotaError || lastError;
 }
 
 interface ParsedGeminiError {
@@ -476,7 +590,7 @@ async function startServer() {
   app.use((_req: Request, res: Response, next: (err?: unknown) => void) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     next();
   });
@@ -506,6 +620,7 @@ async function startServer() {
     return false;
   };
 
+  app.use('/api/smart-extract-fact', express.json({ limit: '28mb' }));
   app.use(express.json({ limit: '4mb' }));
   app.use((err: unknown, _req: Request, res: Response, next: (err?: unknown) => void) => {
     if (err instanceof SyntaxError && 'body' in err) {
@@ -763,6 +878,59 @@ async function startServer() {
     }
   });
 
+  app.post('/api/smart-extract-fact', async (req: Request, res: Response) => {
+    try {
+      const webReq = toWebRequest(req);
+      if (!isSameOriginWriteAllowed(webReq)) {
+        res.status(403).json({ error: 'Forbidden cross-origin request.', code: 'FORBIDDEN_ORIGIN' });
+        return;
+      }
+      const authorized = await verifyAdminBroadcastBearer(webReq, telegramEnv);
+      if (!authorized) {
+        res.status(401).json({ error: 'Administrator authentication required.', code: 'UNAUTHORIZED' });
+        return;
+      }
+      if (checkRateLimit(aiTranslateRateMap, `smart:${req.ip || 'unknown'}`, 15, 60_000)) {
+        res.status(429).json({
+          error: 'Too many Smart Translator requests. Please wait a minute and try again.',
+          code: 'QUOTA_EXHAUSTED',
+          retryAfterSeconds: 60,
+        });
+        return;
+      }
+      if (getConfiguredGeminiKeys().length === 0) {
+        res.status(503).json({
+          error: 'No Gemini API key is configured on this server.',
+          code: 'MISSING_HOST_API_KEY',
+        });
+        return;
+      }
+      const result = await runWithGeminiKeyPool(120_000, (ai) =>
+        runSmartFactExtraction(ai, req.body || {})
+      );
+      res.status(200).json({ result });
+    } catch (err) {
+      const statusProp =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: unknown }).status)
+          : NaN;
+      if (statusProp === 400 || statusProp === 422) {
+        res.status(statusProp).json({
+          error: err instanceof Error ? err.message : 'Invalid Smart Translator input.',
+          code: 'BAD_REQUEST',
+        });
+        return;
+      }
+      const parsedErr = parseGeminiApiError(err);
+      console.error('Smart Translator /api/smart-extract-fact error:', parsedErr.code, parsedErr.detail || parsedErr.message);
+      res.status(parsedErr.statusCode).json({
+        error: parsedErr.message,
+        code: parsedErr.code,
+        ...(parsedErr.retryAfterSeconds ? { retryAfterSeconds: parsedErr.retryAfterSeconds } : {}),
+      });
+    }
+  });
+
   app.post('/api/translate-fact', async (req: Request, res: Response) => {
     try {
       const webReq = toWebRequest(req);
@@ -828,7 +996,6 @@ async function startServer() {
       }
 
       const activeSet = new Set<TranslatableFieldName>(activeFieldsToCall);
-      const ai = createGeminiClient();
       const targetLangLabel = targetLanguage === 'ckb' ? 'Central Kurdish (Sorani / کوردی سۆرانی)' : 'English';
 
       const fieldInputs: Record<TranslatableFieldName, string> = {
@@ -927,9 +1094,10 @@ async function startServer() {
         requiredFields.push('notesCoherentWithTopic', 'notesDetectedOtherSubject');
       }
 
-      const parsed = await generateTranslationWithFallback(
-        ai,
-        (model, thinkingLevel) => ({
+      const parsed = await runWithGeminiKeyPool(20_000, (ai) =>
+        generateTranslationWithFallback(
+          ai,
+          (model, thinkingLevel) => ({
           model,
           contents: structuredInput,
           config: {
@@ -979,6 +1147,7 @@ async function startServer() {
           }
           return data;
         }
+        )
       );
 
       const notesExcluded =
@@ -1059,10 +1228,10 @@ async function startServer() {
           ? 'Translate this English historical category/collection name and short description into concise, accurate Central Kurdish (Sorani / کوردی سۆرانی).'
           : 'Translate this Kurdish Sorani historical category/collection name and short description into concise, accurate English.';
 
-      const ai = createGeminiClient();
-      const parsed = await generateTranslationWithFallback(
-        ai,
-        (model, thinkingLevel) => ({
+      const parsed = await runWithGeminiKeyPool(20_000, (ai) =>
+        generateTranslationWithFallback(
+          ai,
+          (model, thinkingLevel) => ({
           model,
           contents: JSON.stringify(
             hasDesc ? { name: name.trim(), description: description!.trim() } : { name: name.trim() }
@@ -1104,6 +1273,7 @@ async function startServer() {
             description: hasDesc && typeof data.description === 'string' ? data.description.trim() : '',
           };
         }
+        )
       );
       res.json({ translated: parsed });
     } catch (err: unknown) {
@@ -1126,6 +1296,56 @@ async function startServer() {
 
   app.all('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API route not found', code: 'NOT_FOUND' });
+  });
+
+  app.get('/robots.txt', (_req: Request, res: Response) => {
+    res
+      .status(200)
+      .set({
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+      })
+      .send(
+        [
+          'User-agent: *',
+          'Allow: /',
+          'Allow: /sitemap.xml',
+          'Allow: /sitemap.html',
+          '',
+          `Sitemap: ${SITEMAP_BASE_URL}/sitemap.xml`,
+          '',
+        ].join('\n')
+      );
+  });
+
+  app.get('/sitemap.xml', async (_req: Request, res: Response, next) => {
+    try {
+      const xml = await buildSitemapXml();
+      res
+        .status(200)
+        .set({
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400',
+        })
+        .send(xml);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/sitemap.html', async (_req: Request, res: Response, next) => {
+    try {
+      const html = await buildSitemapHtml();
+      res
+        .status(200)
+        .set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400',
+        })
+        .send(html);
+    } catch (err) {
+      next(err);
+    }
   });
 
   const httpServer = http.createServer(app);
@@ -1290,7 +1510,11 @@ if (typeof globalThis.customElements !== "undefined" && !globalThis.customElemen
             normalized.endsWith('/index.html') ||
             normalized.endsWith('/sw.js') ||
             normalized.endsWith('/manifest.webmanifest') ||
-            normalized.endsWith('/manifest.json')
+            normalized.endsWith('/manifest.json') ||
+            normalized.endsWith('/sitemap.xml') ||
+            normalized.endsWith('/sitemap.html') ||
+            normalized.endsWith('/robots.txt') ||
+            /\/google[a-z0-9]+\.html$/i.test(normalized)
           ) {
             res.setHeader('Cache-Control', 'no-cache');
           }
